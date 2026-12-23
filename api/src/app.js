@@ -1,6 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import express from 'express';
 import { pinoHttp } from 'pino-http';
+import { AppError } from './errors.js';
+import { createJobsRouter } from './jobs/router.js';
 
 /** @typedef {import('@flowforge/shared').Logger} Logger */
 /** @typedef {import('@flowforge/shared').ReadinessReport} ReadinessReport */
@@ -8,6 +10,7 @@ import { pinoHttp } from 'pino-http';
 /**
  * @typedef {Object} AppDependencies
  * @property {Logger} logger
+ * @property {import('@flowforge/shared').DbPool} [db]
  * @property {() => Promise<ReadinessReport>} checkReadiness Injected so tests can simulate a dead dependency.
  * @property {() => boolean} isShuttingDown
  */
@@ -57,21 +60,51 @@ export function createApp(deps) {
     res.status(report.ready ? 200 : 503).json(report);
   });
 
+  if (deps.db) {
+    app.use('/jobs', createJobsRouter({ db: deps.db }));
+  }
+
   app.use((req, res) => {
     res.status(404).json({ error: { code: 'NOT_FOUND', message: `No route for ${req.method} ${req.path}` } });
   });
 
   /** @type {import('express').ErrorRequestHandler} */
   const errorHandler = (err, req, res, _next) => {
+    const requestId = typeof req.id === 'string' ? req.id : undefined;
+
+    if (err instanceof AppError) {
+      res.status(err.statusCode).json({
+        error: {
+          code: err.code,
+          message: err.message,
+          ...(requestId ? { requestId } : {}),
+          ...(err.details !== undefined ? { details: err.details } : {}),
+        },
+      });
+      return;
+    }
+
     // body-parser errors (invalid JSON, payload too large) carry a 4xx status.
     const status =
       typeof err === 'object' && err !== null && 'status' in err && typeof err.status === 'number' ? err.status : 500;
     if (status >= 500) {
       req.log.error({ err }, 'unhandled request error');
-      res.status(500).json({ error: { code: 'INTERNAL', message: 'Internal server error' } });
+      res.status(500).json({
+        error: {
+          code: 'INTERNAL',
+          message: 'Internal server error',
+          ...(requestId ? { requestId } : {}),
+        },
+      });
       return;
     }
-    res.status(status).json({ error: { code: 'BAD_REQUEST', message: err.message } });
+    res.status(status).json({
+      error: {
+        code: 'BAD_REQUEST',
+        message: err.message,
+        ...(requestId ? { requestId } : {}),
+      },
+    });
   };
   app.use(errorHandler);
 

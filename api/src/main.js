@@ -25,6 +25,7 @@ async function main() {
 
   const app = createApp({
     logger,
+    db,
     checkReadiness: () => checkReadiness({ postgres: postgresCheck(db), redis: redisCheck(redis) }),
     isShuttingDown: () => shutdown.isShuttingDown,
   });

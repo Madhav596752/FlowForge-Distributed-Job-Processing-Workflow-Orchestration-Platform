@@ -26,6 +26,7 @@
     "migrate": "node shared/src/db/migrate-cli.js up",
     "migrate:status": "node shared/src/db/migrate-cli.js status",
     "migrate:create": "node shared/src/db/migrate-cli.js create",
+    "seed": "node shared/src/db/seed-cli.js",
     "dev:api": "node --watch api/src/main.js",
     "dev:worker": "node --watch worker/src/main.js",
     "dev:scheduler": "node --watch scheduler/src/main.js",
