@@ -98,3 +98,32 @@ Keyset pagination uses `(created_at, id) < ($cursor_ts, $cursor_id) ORDER BY cre
 - Fetching `limit + 1` rows tells us `has_more` without running a separate `SELECT count(*)` (which requires a full filtered scan in Postgres MVCC).
 
 **Follow-up soundbite:** *"`OFFSET` degrades linearly and drifts on live inserts; keyset pagination with `(created_at, id)` stays O(log N) and stable."*
+
+
+---
+
+## Phase 3: Redis Queue, Outbox Relay & Worker Pool
+
+### Q7: Why do `enqueue`, `dequeue`, `renewLease`, and `ack` in `RedisQueue` use Lua scripts instead of sequential Redis commands (`LPOP` followed by `ZADD` and `SET`)?
+
+**Strong Answer:**  
+If a worker runs `LPOP ff:queue:ready:default:normal` and then crashes (or loses network) *before* running `ZADD ff:queue:processing`, that `jobId` is **gone from Redis forever** until the slow Postgres reconciler notices.  
+Redis executes a Lua script **atomically on its single-threaded event loop**: no other client can interleave commands, and either the whole transition happens or none of it does.
+- `dequeue.lua` pops from ready, adds to `ff:queue:processing` with `score = nowMs + leaseTtlMs` (using Redis's own `TIME`), and sets `ff:lease:{jobId}` in **one atomic step**.
+- `ack.lua` checks `GET ff:lease:{jobId} == workerId:leaseToken` before deleting the lease and removing from `processing`, so a **zombie worker** that wakes up late can never accidentally delete a newer worker's active lease.
+
+**Follow-up soundbite:** *"Redis Lua scripts turn multi-key queue transitions into atomic state changes, eliminating the pop-and-crash window and unsafe lock deletions."*
+
+---
+
+### Q8: How does FlowForge handle worker concurrency and graceful shutdown on `SIGTERM` without dropping or corrupting in-flight jobs?
+
+**Strong Answer:**  
+FlowForge workers are **pull-based**:
+1. **Bounded Concurrency (Backpressure):** The worker tracks an `#inFlight` `Set<Promise>` and only calls `dequeue.lua` when `inFlight.size < WORKER_CONCURRENCY`. A slow worker never gets overwhelmed by a broker pushing work into its memory.
+2. **LIFO Graceful Shutdown (`ShutdownManager`):** On `SIGTERM`, hooks run in reverse registration order:
+   - First, `worker.stop()` sets `#stopping = true`, wakes the poll loop so it stops pulling new jobs, and awaits `Promise.allSettled([...#inFlight])` to drain every running job cleanly to `COMPLETED` (up to `SHUTDOWN_TIMEOUT_MS`).
+   - Next, `outboxRelay.stop()` finishes any active relay batch.
+   - Only *after* work has drained do `redis.quit()` and `db.end()` close the connections.
+
+**Follow-up soundbite:** *"Pull-based workers give natural backpressure, and LIFO shutdown drains active work before closing Redis and Postgres."*

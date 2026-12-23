@@ -27,3 +27,12 @@
 - **Concept:** Building a tenant-isolated Express 5 REST API with `zod` request validation, `AppError` centralized error mapping, `ff_<prefix>_<secret>` API key authentication (`timingSafeEqual` on SHA-256), atomic `Idempotency-Key` deduplication (`ON CONFLICT DO NOTHING` + `outbox_events` in one transaction), and O(log N) keyset cursor pagination.
 - **Bug Risk:** Check-then-insert idempotency races under concurrent retries, `LIKE` wildcard injection in search (`q`), and leaking another tenant's job IDs via un-scoped `WHERE id = $1` queries.
 - **Trade-off:** Returning `202 Accepted` on new jobs + `200 OK` on idempotent replays (with `409` if `type`/`queue` differs) and using opaque cursor pagination instead of `OFFSET` + `total_count` — trading random page-number jumps ("go to page 47") for constant-time queries and zero duplicate rows on live feeds.
+
+
+---
+
+## Phase 3 — Redis Queue, Outbox Relay & Worker Pool
+
+- **Concept:** Implementing a custom Redis queue with 5 atomic Lua scripts (`enqueue`, `dequeue`, `renew_lease`, `ack`, `promote_delayed`), an `OutboxRelay` (`FOR UPDATE SKIP LOCKED`) bridging PostgreSQL -> Redis, a `HandlerRegistry` (`send_email`, `generate_report`, `resize_image`), and a pull-based `Worker` pool with bounded concurrency, lease heartbeats, `lease_version` fencing, and LIFO `SIGTERM` draining.
+- **Bug Risk:** Non-atomic `LPOP` + `ZADD` losing jobs on crash, zombie workers deleting another worker's Redis lease via unguarded `DEL`, and closing Postgres/Redis pools before in-flight jobs finish draining on `SIGTERM`.
+- **Trade-off:** Using Redis `LIST` + `ZSET` + custom Lua scripts instead of Redis Streams (`XREADGROUP`) — slightly more explicit Lua code to maintain, in exchange for native support for priority queues, arbitrary delayed `run_at` scheduling, and crystal-clear visibility-timeout fencing.
