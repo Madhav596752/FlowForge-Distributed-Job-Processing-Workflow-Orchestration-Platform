@@ -1,0 +1,204 @@
+import { TERMINAL_JOB_STATUSES, withTransaction } from '@flowforge/shared';
+import { ConflictError, NotFoundError } from '../errors.js';
+import { decodeCursor, encodeCursor } from './schemas.js';
+
+/** @typedef {import('@flowforge/shared').DbPool} DbPool */
+
+/**
+ * Escape LIKE wildcards so user search terms never act as regex/glob surprises.
+ * @param {string} term
+ * @returns {string}
+ */
+function escapeLike(term) {
+  return term.replace(/[\\%_]/g, (ch) => `\\${ch}`);
+}
+
+/**
+ * Create a job + outbox event inside a single Postgres transaction.
+ * Supports optional `Idempotency-Key` deduplication.
+ * @param {DbPool} db
+ * @param {{
+ *   tenantId: string,
+ *   input: import('zod').z.infer<typeof import('./schemas.js').createJobBodySchema>,
+ *   idempotencyKey?: string,
+ * }} params
+ */
+export async function createJob(db, { tenantId, input, idempotencyKey }) {
+  return withTransaction(db, async (client) => {
+    const values = [
+      tenantId,
+      input.queue,
+      input.type,
+      JSON.stringify(input.payload),
+      input.priority,
+      input.max_attempts,
+      input.timeout_ms,
+      input.run_at ?? null,
+      idempotencyKey ?? null,
+    ];
+
+    const insertSql = idempotencyKey
+      ? `INSERT INTO jobs (
+           tenant_id, queue, type, payload, priority, max_attempts, timeout_ms, run_at, idempotency_key
+         )
+         VALUES ($1, $2, $3, $4::jsonb, $5, $6, $7, COALESCE($8::timestamptz, now()), $9)
+         ON CONFLICT (tenant_id, idempotency_key) WHERE idempotency_key IS NOT NULL DO NOTHING
+         RETURNING *`
+      : `INSERT INTO jobs (
+           tenant_id, queue, type, payload, priority, max_attempts, timeout_ms, run_at, idempotency_key
+         )
+         VALUES ($1, $2, $3, $4::jsonb, $5, $6, $7, COALESCE($8::timestamptz, now()), $9)
+         RETURNING *`;
+
+    const inserted = await client.query(insertSql, values);
+
+    if (inserted.rowCount === 1) {
+      const job = inserted.rows[0];
+      await client.query(`INSERT INTO outbox_events (job_id, event_type) VALUES ($1, 'JOB_ENQUEUE')`, [job.id]);
+      return { job, deduplicated: false };
+    }
+
+    const { rows } = await client.query(
+      'SELECT * FROM jobs WHERE tenant_id = $1 AND idempotency_key = $2',
+      [tenantId, idempotencyKey],
+    );
+    const existing = rows[0];
+    if (!existing) {
+      throw new Error('Idempotency conflict detected but existing job could not be loaded');
+    }
+
+    if (existing.type !== input.type || existing.queue !== input.queue) {
+      throw new ConflictError(
+        'IDEMPOTENCY_KEY_CONFLICT',
+        'Idempotency-Key was already used for a different job type or queue',
+        { existing_job_id: existing.id },
+      );
+    }
+
+    return { job: existing, deduplicated: true };
+  });
+}
+
+/**
+ * Fetch a single job (scoped by tenant) along with its execution attempt history.
+ * @param {DbPool} db
+ * @param {{ tenantId: string, jobId: string }} params
+ */
+export async function getJobById(db, { tenantId, jobId }) {
+  const { rows: jobRows } = await db.query('SELECT * FROM jobs WHERE id = $1 AND tenant_id = $2', [jobId, tenantId]);
+  const job = jobRows[0];
+  if (!job) return null;
+
+  const { rows: attempts } = await db.query(
+    `SELECT id, attempt_number, lease_version, worker_id, status, error_code, error_message,
+            started_at, finished_at, duration_ms
+     FROM job_attempts
+     WHERE job_id = $1
+     ORDER BY lease_version ASC`,
+    [jobId],
+  );
+
+  return { job, attempts };
+}
+
+/**
+ * List jobs for a tenant with optional filters, search, and keyset cursor pagination.
+ * @param {DbPool} db
+ * @param {{
+ *   tenantId: string,
+ *   query: import('zod').z.infer<typeof import('./schemas.js').listJobsQuerySchema>,
+ * }} params
+ */
+export async function listJobs(db, { tenantId, query }) {
+  const conditions = ['tenant_id = $1'];
+  /** @type {unknown[]} */
+  const values = [tenantId];
+  const push = (val) => {
+    values.push(val);
+    return `$${values.length}`;
+  };
+
+  if (query.status) conditions.push(`status = ${push(query.status)}`);
+  if (query.queue) conditions.push(`queue = ${push(query.queue)}`);
+  if (query.type) conditions.push(`type = ${push(query.type)}`);
+  if (query.priority) conditions.push(`priority = ${push(query.priority)}`);
+
+  if (query.q) {
+    const pattern = push(`%${escapeLike(query.q)}%`);
+    conditions.push(`(type ILIKE ${pattern} ESCAPE '\\' OR queue ILIKE ${pattern} ESCAPE '\\' OR idempotency_key ILIKE ${pattern} ESCAPE '\\' OR id::text ILIKE ${pattern} ESCAPE '\\')`);
+  }
+
+  if (query.cursor) {
+    const cursor = decodeCursor(query.cursor);
+    const tsParam = push(cursor.created_at);
+    const idParam = push(cursor.id);
+    conditions.push(`(created_at, id) < (${tsParam}::timestamptz, ${idParam}::uuid)`);
+  }
+
+  const limitParam = push(query.limit + 1);
+  const sql = `
+    SELECT *
+    FROM jobs
+    WHERE ${conditions.join(' AND ')}
+    ORDER BY created_at DESC, id DESC
+    LIMIT ${limitParam}
+  `;
+
+  const { rows } = await db.query(sql, values);
+  const hasMore = rows.length > query.limit;
+  const jobs = hasMore ? rows.slice(0, query.limit) : rows;
+  const last = jobs.at(-1);
+
+  return {
+    jobs,
+    page: {
+      limit: query.limit,
+      has_more: hasMore,
+      next_cursor: hasMore && last ? encodeCursor(last.created_at, last.id) : null,
+    },
+  };
+}
+
+/**
+ * Cancel a job if not already terminal. Running jobs are flagged `cancel_requested = true`
+ * for cooperative cancellation by the worker.
+ * @param {DbPool} db
+ * @param {{ tenantId: string, jobId: string }} params
+ */
+export async function cancelJob(db, { tenantId, jobId }) {
+  return withTransaction(db, async (client) => {
+    const { rows } = await client.query('SELECT * FROM jobs WHERE id = $1 AND tenant_id = $2 FOR UPDATE', [
+      jobId,
+      tenantId,
+    ]);
+    const current = rows[0];
+    if (!current) {
+      throw new NotFoundError('JOB_NOT_FOUND', `Job ${jobId} not found`);
+    }
+
+    if (TERMINAL_JOB_STATUSES.includes(current.status)) {
+      throw new ConflictError('JOB_ALREADY_TERMINAL', `Cannot cancel job in status ${current.status}`);
+    }
+
+    if (current.status === 'RUNNING') {
+      const { rows: updated } = await client.query(
+        'UPDATE jobs SET cancel_requested = true WHERE id = $1 RETURNING *',
+        [jobId],
+      );
+      return { job: updated[0], outcome: 'cancel_requested' };
+    }
+
+    const { rows: updated } = await client.query(
+      `UPDATE jobs
+       SET status = 'CANCELLED',
+           cancel_requested = true,
+           finished_at = now(),
+           locked_by = NULL,
+           lease_expires_at = NULL
+       WHERE id = $1
+       RETURNING *`,
+      [jobId],
+    );
+    return { job: updated[0], outcome: 'cancelled' };
+  });
+}
