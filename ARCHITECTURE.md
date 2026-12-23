@@ -1,7 +1,7 @@
 # FlowForge — System Architecture
 
 > **Status:** Design Blueprint (Phase 0 — no application code yet).  
-> **Goal:** A production-grade distributed job scheduling and execution platform built from first principles using **Node.js 20 + TypeScript, Express, PostgreSQL, and Redis** — with **zero** queue frameworks (no BullMQ, Bull, Agenda, or Celery-style libraries).
+> **Goal:** A production-grade distributed job scheduling and execution platform built from first principles using **Node.js 20+ (Modern JavaScript ES Modules), Express, PostgreSQL, and Redis** — with **zero** queue frameworks (no BullMQ, Bull, Agenda, or Celery-style libraries).
 
 ---
 
@@ -277,7 +277,7 @@ sequenceDiagram
 | **Worker Delivery Model** | **Pull-based workers** | Push-based (broker pushes to workers) | Pull gives natural **backpressure**: a busy worker simply stops popping new jobs until a concurrency slot opens. Push risks OOM-ing slow workers. |
 | **Retry Strategy** | **Exponential Backoff + Full Jitter** | Fixed delay (e.g., always 5s) | Fixed delay creates thundering herds against recovering downstream APIs. Full jitter spreads retries smoothly over time. |
 | **Multi-Scheduler Safety** | **`FOR UPDATE SKIP LOCKED` + Deterministic Idempotency Key** | Single scheduler replica / Redis-only leader lock | Single replica = Single Point of Failure (SPOF). Redis leader locks without fencing can still briefly split-brain. Postgres `SKIP LOCKED` + unique constraint gives active-active horizontal safety with zero extra moving parts. |
-| **Monorepo Layout** | **Single repo (`apps/*` + `packages/shared`)** | Separate repos per service | Shared TypeScript types, zod schemas, state enums, logger, and DB/Redis helpers stay in sync with zero publish overhead. |
+| **Monorepo Layout** | **Single repo (`shared/` + service workspaces)** | Separate repos per service | Shared JSDoc types, zod schemas, state enums, logger, and DB/Redis helpers stay in sync with zero publish overhead. |
 
 ---
 
@@ -321,7 +321,7 @@ FlowForge/
 ├── INTERVIEW_NOTES.md
 ├── LEARNING_LOG.md
 ├── docker-compose.yml              # Postgres, Redis, Prometheus, Grafana (+ app services)
-├── .github/workflows/ci.yml        # Typecheck, lint, test, build
+├── .github/workflows/ci.yml        # Lint, test, build
 ├── packages/
 │   └── shared/                     # Config (zod), logger (pino), errors, types, state machine, DB/Redis clients, Lua scripts
 ├── apps/
