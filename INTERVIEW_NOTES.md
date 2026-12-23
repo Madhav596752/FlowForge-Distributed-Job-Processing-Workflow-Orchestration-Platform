@@ -66,3 +66,35 @@ Our custom migration runner (`shared/src/db/migrator.js`) uses three safeguards:
 3. **Transaction-wrapped by default, opt-out for `CONCURRENTLY`:** Normal migrations run inside `BEGIN ... COMMIT` alongside the `schema_migrations` insert so a failure rolls back cleanly. Operations Postgres forbids inside a transaction (like `CREATE INDEX CONCURRENTLY`) opt out via `-- flowforge:no-transaction` and must be written idempotently (`IF NOT EXISTS`).
 
 **Follow-up soundbite:** *"A migration runner needs three things in production: an advisory lock against concurrent boots, checksums against history drift, and transactional rollback."*
+
+
+---
+
+## Phase 2: REST API, Idempotency & Auth
+
+### Q5: A client sends `POST /jobs` with `Idempotency-Key: order-99`, and two identical requests hit two different API replicas at the exact same millisecond. How does FlowForge handle this without race conditions?
+
+**Strong Answer:**  
+Checking `SELECT ... WHERE idempotency_key = $1` before `INSERT` is a classic **TOCTOU (Time-of-Check to Time-of-Use)** race condition — both replicas see "not found" and both try to insert.
+Instead, FlowForge relies on PostgreSQL's atomic partial unique index (`jobs_tenant_idempotency_key ON jobs (tenant_id, idempotency_key) WHERE idempotency_key IS NOT NULL`):
+1. Both replicas run `INSERT INTO jobs (...) VALUES (...) ON CONFLICT (tenant_id, idempotency_key) WHERE idempotency_key IS NOT NULL DO NOTHING RETURNING *` inside a transaction.
+2. PostgreSQL serializes the unique index check: **exactly one** replica gets `rowCount === 1` and inserts the `outbox_events` row in the same transaction (`202 Accepted`).
+3. The second replica gets `rowCount === 0`, immediately queries the committed row (`SELECT * FROM jobs WHERE tenant_id = $1 AND idempotency_key = $2`), verifies `type` and `queue` match (throwing `409 IDEMPOTENCY_KEY_CONFLICT` if the client reused the key for a different job!), and returns `200 OK` with `deduplicated: true` and the original `job.id`.
+
+**Follow-up soundbite:** *"Never implement idempotency with check-then-insert in application code; push uniqueness down to a database constraint with `ON CONFLICT DO NOTHING`."*
+
+---
+
+### Q6: Why did you use keyset (cursor) pagination (`(created_at, id) < ($ts, $id)`) on `GET /jobs` instead of `LIMIT/OFFSET`? And why fetch `limit + 1` rows?
+
+**Strong Answer:**  
+`LIMIT 20 OFFSET 50000` has two production flaws:
+1. **O(N) wasted work:** Postgres still has to scan and discard 50,000 rows before returning 20.
+2. **Page drift (duplicates/skips):** In a live queue where new jobs are inserted every second, `OFFSET` shifts the window so users see the same job twice across pages.
+
+Keyset pagination uses `(created_at, id) < ($cursor_ts, $cursor_id) ORDER BY created_at DESC, id DESC` backed by `jobs_tenant_created_idx`:
+- Postgres jumps directly to the cursor position in the B-tree in **O(log N)** regardless of how deep the user paginates.
+- Including `id` as a tie-breaker guarantees deterministic ordering even when two jobs share the exact same microsecond `created_at`.
+- Fetching `limit + 1` rows tells us `has_more` without running a separate `SELECT count(*)` (which requires a full filtered scan in Postgres MVCC).
+
+**Follow-up soundbite:** *"`OFFSET` degrades linearly and drifts on live inserts; keyset pagination with `(created_at, id)` stays O(log N) and stable."*
