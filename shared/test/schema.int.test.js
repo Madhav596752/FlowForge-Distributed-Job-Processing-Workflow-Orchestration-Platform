@@ -183,11 +183,13 @@ describe('job_attempts constraints', () => {
   it('stores one row per try with error + duration, unique per (job, lease_version)', async () => {
     const tenant = await createTenant();
     const job = await insertJob(tenant);
+    const startedAt = new Date();
     await insertAttempt(job, 1, {
       status: 'FAILED',
       error_code: 'SMTP_TIMEOUT',
       error_message: 'connect ETIMEDOUT',
-      finished_at: new Date(Date.now() + 1_000),
+      started_at: startedAt,
+      finished_at: new Date(startedAt.getTime() + 1_000),
       duration_ms: 1_000,
     });
     expect(await pgError(insertAttempt(job, 1))).toEqual({ code: '23505', constraint: 'job_attempts_job_lease_key' });
@@ -214,16 +216,30 @@ describe('job_attempts constraints', () => {
   it('rejects inconsistent attempt rows', async () => {
     const tenant = await createTenant();
     const job = await insertJob(tenant);
-    const finished = { finished_at: new Date(Date.now() + 10), duration_ms: 10 };
+    const startedAt = new Date();
+    const finished = { started_at: startedAt, finished_at: new Date(startedAt.getTime() + 10), duration_ms: 10 };
     expect((await pgError(insertAttempt(job, 1, { status: 'SUCCEEDED' }))).constraint).toBe(
       'job_attempts_finished_iff_not_running',
     );
     expect(
       (await pgError(insertAttempt(job, 1, { status: 'SUCCEEDED', ...finished, error_message: 'x' }))).constraint,
     ).toBe('job_attempts_no_error_on_success');
-    expect((await pgError(insertAttempt(job, 1, { status: 'FAILED', finished_at: new Date() }))).constraint).toBe(
-      'job_attempts_duration_iff_finished',
-    );
+    expect(
+      (
+        await pgError(
+          insertAttempt(job, 1, {
+            status: 'FAILED',
+            started_at: startedAt,
+            finished_at: new Date(startedAt.getTime() - 10),
+            duration_ms: 0,
+          }),
+        )
+      ).constraint,
+    ).toBe('job_attempts_finished_after_started');
+    expect(
+      (await pgError(insertAttempt(job, 1, { status: 'FAILED', started_at: startedAt, finished_at: startedAt })))
+        .constraint,
+    ).toBe('job_attempts_duration_iff_finished');
   });
 });
 
