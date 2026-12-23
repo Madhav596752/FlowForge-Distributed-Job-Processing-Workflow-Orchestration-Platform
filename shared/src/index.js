@@ -7,3 +7,4 @@ export * from './bootstrap.js';
 export * from './domain.js';
 export * from './db/pool.js';
 export * from './db/migrator.js';
+export * from './queue/redis-queue.js';
