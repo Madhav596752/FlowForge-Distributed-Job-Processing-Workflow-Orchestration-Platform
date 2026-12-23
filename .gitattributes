@@ -1,0 +1,5 @@
+# Store and check out text files with LF everywhere (Windows + Linux CI + Docker agree byte-for-byte).
+# This matters for SQL migrations: their checksums must not change just because Git converted line endings.
+* text=auto eol=lf
+*.png binary
+*.ico binary

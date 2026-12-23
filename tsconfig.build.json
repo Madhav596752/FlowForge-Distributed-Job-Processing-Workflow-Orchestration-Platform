@@ -1,0 +1,11 @@
+{
+  "//": "Solution file: `tsc -b tsconfig.build.json` builds shared first, then every service that references it.",
+  "files": [],
+  "references": [
+    { "path": "./shared/tsconfig.build.json" },
+    { "path": "./api/tsconfig.build.json" },
+    { "path": "./worker/tsconfig.build.json" },
+    { "path": "./scheduler/tsconfig.build.json" },
+    { "path": "./reaper/tsconfig.build.json" }
+  ]
+}
