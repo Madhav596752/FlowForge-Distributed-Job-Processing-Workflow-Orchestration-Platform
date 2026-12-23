@@ -37,3 +37,32 @@ For **zombie workers** (a worker that stalls due to GC pause or network cut afte
 - On Redis, `ack.lua` checks the lease token before deleting the key, so Worker 1 cannot accidentally unlock Worker 2's active lease.
 
 **Follow-up soundbite:** *"Locks without fencing tokens are only an optimization, not a correctness guarantee — fencing at the storage layer (Postgres `lease_version`) is what stops zombie writes."*
+
+
+---
+
+## Phase 1: Monorepo, Config, Migrations & Schema Design
+
+### Q3: Your `jobs` table will grow to tens of millions of completed rows, yet the reaper and outbox relay query it every few seconds. How do you keep those queries fast without bloating indexes?
+
+**Strong Answer:**  
+Two database techniques keep hot queries fast regardless of historical table size:
+1. **Partial Indexes:** Most rows in `jobs` are `COMPLETED` or `CANCELLED`, and most rows in `outbox_events` have `published_at IS NOT NULL`. Indexing the entire table wastes RAM and slows every `INSERT`/`UPDATE`. Instead, we create **partial indexes**:
+   - `jobs_running_lease_idx ON jobs (lease_expires_at) WHERE status = 'RUNNING'` — only indexes currently active jobs (at most the number of worker slots!).
+   - `jobs_runnable_idx ON jobs (status, run_at) WHERE status IN ('PENDING', 'QUEUED', 'RETRY_WAIT')` — excludes finished jobs completely.
+   - `outbox_events_unpublished_idx ON outbox_events (id) WHERE published_at IS NULL` — shrinks back to ~0 entries as soon as events are published.
+2. **Keyset (Cursor) Pagination instead of `OFFSET`:** For the dashboard (`jobs_tenant_created_idx ON jobs (tenant_id, created_at DESC, id DESC)`), `OFFSET 100000` forces Postgres to scan and discard 100,000 rows. Keyset pagination (`WHERE (created_at, id) < ($cursor_ts, $cursor_id)`) jumps straight to the next page in O(log N) via the B-tree, with `id` breaking ties for jobs created in the same microsecond.
+
+**Follow-up soundbite:** *"Partial indexes keep your hot-loop index proportional to active in-flight work, not total historical data."*
+
+---
+
+### Q4: How do you prevent two API/service replicas from running the same SQL migration concurrently at startup, and how do you handle `CREATE INDEX CONCURRENTLY`?
+
+**Strong Answer:**  
+Our custom migration runner (`shared/src/db/migrator.ts`) uses three safeguards:
+1. **Cluster-wide Advisory Lock:** On startup, the migrator opens a dedicated Postgres connection and calls `SELECT pg_advisory_lock(727274001)`. If two replicas boot at the exact same millisecond, Replica 2 blocks on the lock, then wakes up after Replica 1 finishes and sees zero pending migrations. If Replica 1 crashes mid-lock, Postgres automatically releases session-level advisory locks when the TCP connection closes.
+2. **LF-Normalized SHA-256 Checksums:** Each migration's SQL (normalized to `\n` so Windows CRLF vs Linux LF doesn't cause false mismatches) is hashed and stored in `schema_migrations`. Editing or deleting an already-applied migration or merging an older-numbered migration causes an immediate fail-fast error.
+3. **Transaction-wrapped by default, opt-out for `CONCURRENTLY`:** Normal migrations run inside `BEGIN ... COMMIT` alongside the `schema_migrations` insert so a failure rolls back cleanly. Operations Postgres forbids inside a transaction (like `CREATE INDEX CONCURRENTLY`) opt out via `-- flowforge:no-transaction` and must be written idempotently (`IF NOT EXISTS`).
+
+**Follow-up soundbite:** *"A migration runner needs three things in production: an advisory lock against concurrent boots, checksums against history drift, and transactional rollback."*

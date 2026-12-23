@@ -1,0 +1,52 @@
+import { createServer } from 'node:http';
+import {
+  bootstrapService,
+  checkReadiness,
+  ConfigError,
+  loadConfig,
+  postgresCheck,
+  redisCheck,
+} from '@flowforge/shared';
+import { createApp } from './app.js';
+import { apiConfigSchema, type ApiConfig } from './config.js';
+
+async function main(): Promise<void> {
+  let config: ApiConfig;
+  try {
+    config = loadConfig(apiConfigSchema);
+  } catch (err) {
+    // No logger yet (its level comes from config) -> plain stderr, then exit non-zero.
+    process.stderr.write(`${err instanceof ConfigError ? err.message : String(err)}\n`);
+    process.exit(1);
+  }
+
+  const { logger, db, redis, shutdown } = await bootstrapService('api', config);
+
+  const app = createApp({
+    logger,
+    checkReadiness: () => checkReadiness({ postgres: postgresCheck(db), redis: redisCheck(redis) }),
+    isShuttingDown: () => shutdown.isShuttingDown,
+  });
+  const server = createServer(app);
+
+  await new Promise<void>((resolve, reject) => {
+    server.once('error', reject); // e.g. EADDRINUSE
+    server.listen(config.PORT, config.HOST, () => {
+      server.off('error', reject);
+      resolve();
+    });
+  });
+
+  // Registered LAST => runs FIRST on shutdown: stop accepting requests, let in-flight ones
+  // finish, and only then (later hooks) close Redis and Postgres.
+  shutdown.register('http-server', () => {
+    return new Promise<void>((resolve, reject) => {
+      server.close((err) => (err ? reject(err) : resolve()));
+      server.closeIdleConnections();
+    });
+  });
+
+  logger.info({ host: config.HOST, port: config.PORT }, 'api listening');
+}
+
+void main();
