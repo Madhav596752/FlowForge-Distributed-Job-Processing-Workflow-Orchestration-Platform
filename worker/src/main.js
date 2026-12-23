@@ -1,12 +1,15 @@
 import { randomUUID } from 'node:crypto';
 import { hostname } from 'node:os';
-import { bootstrapService, ConfigError, loadConfig } from '@flowforge/shared';
+import { bootstrapService, ConfigError, loadConfig, OutboxRelay, RedisQueue } from '@flowforge/shared';
 import { workerConfigSchema } from './config.js';
+import { createDefaultRegistry } from './handlers/sample-handlers.js';
+import { Worker } from './worker.js';
 
 /**
- * Worker process.
- * Current scope (Phase 1): validated config, unique worker identity, verified Postgres + Redis
- * connections, graceful shutdown. The dequeue/execute loop is added in the worker phase.
+ * Worker process:
+ * - Runs OutboxRelay (moves `PENDING` Postgres jobs into Redis `QUEUED` lists).
+ * - Pulls jobs with `WORKER_CONCURRENCY`, runs registered handlers, updates Postgres, acks Redis.
+ * - Drains in-flight jobs gracefully on SIGTERM/SIGINT.
  */
 async function main() {
   /** @type {import('./config.js').WorkerConfig} */
@@ -18,21 +21,38 @@ async function main() {
     process.exit(1);
   }
 
-  const { logger } = await bootstrapService('worker', config);
+  const { logger, db, redis, shutdown } = await bootstrapService('worker', config);
 
   // Unique per process (not per machine): two workers on one host must never share an identity,
   // because lease ownership checks compare worker ids.
   const workerId = `${hostname()}-${process.pid}-${randomUUID().slice(0, 8)}`;
 
-  logger.info(
-    {
-      workerId,
-      concurrency: config.WORKER_CONCURRENCY,
-      leaseTtlMs: config.WORKER_LEASE_TTL_MS,
-      heartbeatIntervalMs: config.WORKER_HEARTBEAT_INTERVAL_MS,
-    },
-    'worker started (job execution loop not implemented yet)',
-  );
+  const queue = new RedisQueue(redis);
+  const relay = new OutboxRelay({ db, queue, logger });
+  const registry = createDefaultRegistry({
+    defaultDurationMs: config.WORKER_HANDLER_DURATION_MS,
+    defaultFailureRate: config.WORKER_HANDLER_FAILURE_RATE,
+  });
+
+  const worker = new Worker({
+    workerId,
+    db,
+    queue,
+    registry,
+    logger,
+    queues: config.WORKER_QUEUES,
+    concurrency: config.WORKER_CONCURRENCY,
+    leaseTtlMs: config.WORKER_LEASE_TTL_MS,
+    heartbeatIntervalMs: config.WORKER_HEARTBEAT_INTERVAL_MS,
+    pollIntervalMs: config.WORKER_POLL_INTERVAL_MS,
+  });
+
+  // Registered LAST => runs FIRST on shutdown (drains jobs before Redis/Postgres close).
+  shutdown.register('outbox-relay', () => relay.stop());
+  shutdown.register('worker', () => worker.stop());
+
+  relay.start();
+  worker.start();
 }
 
 void main();

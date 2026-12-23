@@ -1,6 +1,7 @@
 import { baseEnvSchema, positiveInt } from '@flowforge/shared';
+import { z } from 'zod';
 
-/** @typedef {import('zod').z.infer<typeof workerConfigSchema>} WorkerConfig */
+/** @typedef {z.infer<typeof workerConfigSchema>} WorkerConfig */
 
 export const workerConfigSchema = baseEnvSchema
   .extend({
@@ -10,6 +11,23 @@ export const workerConfigSchema = baseEnvSchema
     WORKER_LEASE_TTL_MS: positiveInt.min(1000).default(30_000),
     /** How often we renew the lease while a job runs. */
     WORKER_HEARTBEAT_INTERVAL_MS: positiveInt.min(100).default(5_000),
+    /** Comma-separated queue names this worker polls. */
+    WORKER_QUEUES: z
+      .string()
+      .default('default,emails,reports,billing,images')
+      .transform((s) =>
+        s
+          .split(',')
+          .map((q) => q.trim())
+          .filter(Boolean),
+      )
+      .refine((arr) => arr.length > 0, { message: 'must include at least one queue' }),
+    /** Sleep duration when all queues are empty. */
+    WORKER_POLL_INTERVAL_MS: positiveInt.min(20).max(10_000).default(200),
+    /** Default simulated duration for built-in sample handlers (ms). */
+    WORKER_HANDLER_DURATION_MS: z.coerce.number().int().min(0).max(60_000).default(150),
+    /** Default simulated failure rate (0.0 to 1.0) for built-in sample handlers. */
+    WORKER_HANDLER_FAILURE_RATE: z.coerce.number().min(0).max(1).default(0),
   })
   .superRefine((cfg, ctx) => {
     // Cross-field rule: we must get at least 2 heartbeats in per lease, otherwise ONE slow
