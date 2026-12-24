@@ -39,7 +39,7 @@ function ResourceListPage({ title, subtitle, queryKey, endpoint, extractRows, co
       </div>
       <Card>
         <CardHeader>
-          <span className="text-xs font-semibold">{title}</span>
+          <span className="text-xs font-semibold">Tenant Records</span>
         </CardHeader>
         {!hasKey ? (
           <EmptyState title="No API key selected" description="Select or paste a tenant API key in the top bar." />

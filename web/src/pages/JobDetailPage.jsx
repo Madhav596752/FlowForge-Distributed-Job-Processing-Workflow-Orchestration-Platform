@@ -8,11 +8,13 @@ import { StatusBadge } from '../components/StatusBadge.jsx';
 import { Button } from '../components/ui/button.jsx';
 import { Card, CardContent, CardHeader } from '../components/ui/card.jsx';
 import { useTenant } from '../context/TenantContext.jsx';
+import { useToast } from '../context/ToastContext.jsx';
 import { apiFetch } from '../lib/api-client.js';
 
 export function JobDetailPage() {
   const { id } = useParams();
   const { activeProfile } = useTenant();
+  const { toast } = useToast();
   const hasKey = Boolean(activeProfile.apiKey);
   const queryClient = useQueryClient();
 
@@ -29,7 +31,9 @@ export function JobDetailPage() {
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: ['job-detail', activeProfile.id, id] });
       void queryClient.invalidateQueries({ queryKey: ['jobs-list'] });
+      toast({ title: 'Job cancelled', variant: 'info' });
     },
+    onError: (err) => toast({ title: 'Cancel failed', description: err.message, variant: 'error' }),
   });
 
   const retryMutation = useMutation({
@@ -37,7 +41,9 @@ export function JobDetailPage() {
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: ['job-detail', activeProfile.id, id] });
       void queryClient.invalidateQueries({ queryKey: ['jobs-list'] });
+      toast({ title: 'Job requeued', variant: 'success' });
     },
+    onError: (err) => toast({ title: 'Retry failed', description: err.message, variant: 'error' }),
   });
 
   if (!hasKey) {

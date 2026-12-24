@@ -8,12 +8,17 @@ export function ThemeProvider({ children }) {
 
   useEffect(() => {
     const root = document.documentElement;
+    root.classList.add('no-theme-transition');
     if (theme === 'dark') {
       root.classList.add('dark');
     } else {
       root.classList.remove('dark');
     }
     localStorage.setItem('flowforge.theme', theme);
+    const id = requestAnimationFrame(() => {
+      requestAnimationFrame(() => root.classList.remove('no-theme-transition'));
+    });
+    return () => cancelAnimationFrame(id);
   }, [theme]);
 
   const toggleTheme = () => setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'));

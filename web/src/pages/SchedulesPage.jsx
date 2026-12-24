@@ -9,10 +9,12 @@ import { Button } from '../components/ui/button.jsx';
 import { Card, CardContent, CardHeader } from '../components/ui/card.jsx';
 import { Input } from '../components/ui/input.jsx';
 import { useTenant } from '../context/TenantContext.jsx';
+import { useToast } from '../context/ToastContext.jsx';
 import { apiFetch } from '../lib/api-client.js';
 
 export function SchedulesPage() {
   const { activeProfile } = useTenant();
+  const { toast } = useToast();
   const hasKey = Boolean(activeProfile.apiKey);
   const queryClient = useQueryClient();
 
@@ -64,19 +66,32 @@ export function SchedulesPage() {
         },
       }),
     onSuccess: () => {
+      const createdName = name.trim();
       setName('');
       setShowCreate(false);
       void queryClient.invalidateQueries({ queryKey: ['schedules-list'] });
+      toast({ title: 'Schedule created', description: createdName, variant: 'success' });
     },
+    onError: (err) => toast({ title: 'Failed to create schedule', description: err.message, variant: 'error' }),
   });
 
   const actionMutation = useMutation({
     mutationFn: ({ id, action, method = 'POST' }) =>
       apiFetch(`/schedules/${id}${action}`, { method, apiKey: activeProfile.apiKey }),
-    onSuccess: () => {
+    onSuccess: (_data, vars) => {
       void queryClient.invalidateQueries({ queryKey: ['schedules-list'] });
       void queryClient.invalidateQueries({ queryKey: ['jobs-list'] });
+      const msg =
+        vars.method === 'DELETE'
+          ? 'Schedule deleted'
+          : vars.action === '/run'
+            ? 'Schedule triggered manually'
+            : vars.action === '/pause'
+              ? 'Schedule paused'
+              : 'Schedule resumed';
+      toast({ title: msg, variant: 'success' });
     },
+    onError: (err) => toast({ title: 'Schedule action failed', description: err.message, variant: 'error' }),
   });
 
   if (!hasKey) {

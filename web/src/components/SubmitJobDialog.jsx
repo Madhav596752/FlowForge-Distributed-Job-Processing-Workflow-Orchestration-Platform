@@ -1,7 +1,8 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { X } from 'lucide-react';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useTenant } from '../context/TenantContext.jsx';
+import { useToast } from '../context/ToastContext.jsx';
 import { apiFetch } from '../lib/api-client.js';
 import { Button } from './ui/button.jsx';
 import { Input } from './ui/input.jsx';
@@ -12,7 +13,18 @@ import { Input } from './ui/input.jsx';
  */
 export function SubmitJobDialog({ open, onClose }) {
   const { activeProfile } = useTenant();
+  const { toast } = useToast();
   const queryClient = useQueryClient();
+
+  useEffect(() => {
+    if (!open) return;
+    /** @param {KeyboardEvent} e */
+    function onKeyDown(e) {
+      if (e.key === 'Escape') onClose();
+    }
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [open, onClose]);
 
   const [type, setType] = useState('send_email');
   const [queue, setQueue] = useState('emails');
@@ -48,27 +60,55 @@ export function SubmitJobDialog({ open, onClose }) {
         },
       });
     },
-    onSuccess: () => {
+    onSuccess: (data) => {
       void queryClient.invalidateQueries({ queryKey: ['jobs-list'] });
       void queryClient.invalidateQueries({ queryKey: ['overview-stats'] });
+      toast({
+        title: 'Job enqueued',
+        description: `${type} (${priority}) queued${data?.id ? ` · ${String(data.id).slice(0, 8)}…` : ''}`,
+        variant: 'success',
+      });
       onClose();
+    },
+    onError: (err) => {
+      toast({
+        title: 'Failed to submit job',
+        description: err.message,
+        variant: 'error',
+      });
     },
   });
 
   if (!open) return null;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
-      <div className="w-full max-w-md rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] shadow-xl">
+    <div
+      className="animate-ff-fade fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-[1px]"
+      onClick={onClose}
+    >
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="submit-job-dialog-title"
+        className="animate-ff-modal w-full max-w-md rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] shadow-xl"
+        onClick={(e) => e.stopPropagation()}
+      >
         <div className="flex items-center justify-between border-b border-[var(--border-subtle)] px-4 py-3">
-          <h3 className="text-sm font-semibold">Submit Test Job</h3>
-          <button onClick={onClose} className="rounded p-1 text-[var(--text-secondary)] hover:bg-[var(--bg-muted)]">
+          <h3 id="submit-job-dialog-title" className="text-sm font-semibold">
+            Submit Test Job
+          </h3>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Close dialog"
+            className="rounded p-1 text-[var(--text-secondary)] hover:bg-[var(--bg-muted)] hover:text-[var(--text-primary)]"
+          >
             <X className="h-4 w-4" />
           </button>
         </div>
 
         <div className="space-y-3 p-4 text-xs">
-          <div className="grid grid-cols-2 gap-3">
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <div className="space-y-1">
               <label className="text-[11px] font-medium text-[var(--text-secondary)]">Type</label>
               <select

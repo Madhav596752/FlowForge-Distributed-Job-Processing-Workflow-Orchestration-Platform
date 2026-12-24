@@ -2,6 +2,7 @@ import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { Flame } from 'lucide-react';
 import { useState } from 'react';
 import { useTenant } from '../context/TenantContext.jsx';
+import { useToast } from '../context/ToastContext.jsx';
 import { apiFetch } from '../lib/api-client.js';
 import { Button } from './ui/button.jsx';
 import { Card, CardContent, CardHeader } from './ui/card.jsx';
@@ -11,6 +12,7 @@ import { Card, CardContent, CardHeader } from './ui/card.jsx';
  */
 export function LoadGeneratorPanel() {
   const { activeProfile } = useTenant();
+  const { toast } = useToast();
   const queryClient = useQueryClient();
   const [failureRate, setFailureRate] = useState(0.05);
 
@@ -21,9 +23,21 @@ export function LoadGeneratorPanel() {
         apiKey: activeProfile.apiKey,
         body: { count, failure_rate: failureRate },
       }),
-    onSuccess: () => {
+    onSuccess: (data) => {
       void queryClient.invalidateQueries({ queryKey: ['jobs-list'] });
       void queryClient.invalidateQueries({ queryKey: ['overview-stats'] });
+      toast({
+        title: `Enqueued ${data.created} demo jobs`,
+        description: 'Watch Overview & Workers update live via SSE.',
+        variant: 'success',
+      });
+    },
+    onError: (err) => {
+      toast({
+        title: 'Load generation failed',
+        description: err.message,
+        variant: 'error',
+      });
     },
   });
 
@@ -74,12 +88,12 @@ export function LoadGeneratorPanel() {
         </div>
 
         {loadMutation.isSuccess && (
-          <p className="w-full font-mono text-[11px] text-emerald-500">
+          <p className="w-full font-mono text-[11px] text-emerald-600 dark:text-emerald-400">
             Enqueued {loadMutation.data.created} demo jobs! Watch Overview & Workers update via SSE.
           </p>
         )}
         {loadMutation.isError && (
-          <p className="w-full text-xs text-rose-500">{loadMutation.error.message}</p>
+          <p className="w-full text-xs text-rose-600 dark:text-rose-400">{loadMutation.error.message}</p>
         )}
       </CardContent>
     </Card>

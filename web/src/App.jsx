@@ -2,6 +2,7 @@ import { Navigate, Route, Routes } from 'react-router-dom';
 import { AppShell } from './components/AppShell.jsx';
 import { TenantProvider } from './context/TenantContext.jsx';
 import { ThemeProvider } from './context/ThemeContext.jsx';
+import { ToastProvider } from './context/ToastContext.jsx';
 import { DlqPage } from './pages/DlqPage.jsx';
 import { JobDetailPage } from './pages/JobDetailPage.jsx';
 import { JobsPage } from './pages/JobsPage.jsx';
@@ -13,8 +14,9 @@ import { WorkersPage } from './pages/WorkersPage.jsx';
 export function App() {
   return (
     <ThemeProvider>
-      <TenantProvider>
-        <AppShell>
+      <ToastProvider>
+        <TenantProvider>
+          <AppShell>
           <Routes>
             <Route path="/" element={<OverviewPage />} />
             <Route path="/jobs" element={<JobsPage />} />
@@ -27,6 +29,7 @@ export function App() {
           </Routes>
         </AppShell>
       </TenantProvider>
-    </ThemeProvider>
+    </ToastProvider>
+  </ThemeProvider>
   );
 }

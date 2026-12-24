@@ -20,6 +20,7 @@ import { Button } from '../components/ui/button.jsx';
 import { Card } from '../components/ui/card.jsx';
 import { Input } from '../components/ui/input.jsx';
 import { useTenant } from '../context/TenantContext.jsx';
+import { useToast } from '../context/ToastContext.jsx';
 import { useJobEvents } from '../hooks/useJobEvents.js';
 import { apiFetch } from '../lib/api-client.js';
 import { cn } from '../lib/utils.js';
@@ -37,6 +38,7 @@ const STATUS_TABS = [
 
 export function JobsPage() {
   const { activeProfile } = useTenant();
+  const { toast } = useToast();
   const hasKey = Boolean(activeProfile.apiKey);
   const queryClient = useQueryClient();
 
@@ -90,11 +92,17 @@ export function JobsPage() {
         apiKey: activeProfile.apiKey,
         body: { action, ids },
       }),
-    onSuccess: () => {
+    onSuccess: (_data, vars) => {
       setSelectedIds([]);
       void queryClient.invalidateQueries({ queryKey: ['jobs-list'] });
       void queryClient.invalidateQueries({ queryKey: ['overview-stats'] });
+      toast({
+        title: `Bulk ${vars.action} completed`,
+        description: `Updated ${vars.ids.length} job(s).`,
+        variant: 'success',
+      });
     },
+    onError: (err) => toast({ title: 'Bulk action failed', description: err.message, variant: 'error' }),
   });
 
   const jobs = jobsQuery.data?.jobs ?? [];

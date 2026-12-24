@@ -9,10 +9,12 @@ import { StatusBadge } from '../components/StatusBadge.jsx';
 import { Button } from '../components/ui/button.jsx';
 import { Card } from '../components/ui/card.jsx';
 import { useTenant } from '../context/TenantContext.jsx';
+import { useToast } from '../context/ToastContext.jsx';
 import { apiFetch } from '../lib/api-client.js';
 
 export function DlqPage() {
   const { activeProfile } = useTenant();
+  const { toast } = useToast();
   const hasKey = Boolean(activeProfile.apiKey);
   const queryClient = useQueryClient();
   const [selectedIds, setSelectedIds] = useState(/** @type {string[]} */ ([]));
@@ -31,17 +33,25 @@ export function DlqPage() {
       void queryClient.invalidateQueries({ queryKey: ['dlq-list'] });
       void queryClient.invalidateQueries({ queryKey: ['jobs-list'] });
       void queryClient.invalidateQueries({ queryKey: ['overview-stats'] });
+      toast({ title: 'Job requeued', description: 'Moved back to queued state.', variant: 'success' });
+    },
+    onError: (err) => {
+      toast({ title: 'Requeue failed', description: err.message, variant: 'error' });
     },
   });
 
   const bulkRequeue = useMutation({
     mutationFn: (ids) =>
       apiFetch('/jobs/bulk', { method: 'POST', apiKey: activeProfile.apiKey, body: { action: 'retry', ids } }),
-    onSuccess: () => {
+    onSuccess: (_data, ids) => {
       setSelectedIds([]);
       void queryClient.invalidateQueries({ queryKey: ['dlq-list'] });
       void queryClient.invalidateQueries({ queryKey: ['jobs-list'] });
       void queryClient.invalidateQueries({ queryKey: ['overview-stats'] });
+      toast({ title: `Requeued ${ids.length} job(s)`, variant: 'success' });
+    },
+    onError: (err) => {
+      toast({ title: 'Bulk requeue failed', description: err.message, variant: 'error' });
     },
   });
 
