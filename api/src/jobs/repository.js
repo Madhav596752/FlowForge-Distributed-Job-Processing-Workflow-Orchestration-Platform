@@ -1,5 +1,5 @@
 import { TERMINAL_JOB_STATUSES, withTransaction } from '@flowforge/shared';
-import { ConflictError, NotFoundError } from '../errors.js';
+import { AppError, ConflictError, NotFoundError } from '../errors.js';
 import { decodeCursor, encodeCursor } from './schemas.js';
 
 /** @typedef {import('@flowforge/shared').DbPool} DbPool */
@@ -25,6 +25,42 @@ function escapeLike(term) {
  */
 export async function createJob(db, { tenantId, input, idempotencyKey }) {
   return withTransaction(db, async (client) => {
+    // If idempotencyKey was already used, return existing job without counting against quota.
+    if (idempotencyKey) {
+      const { rows: existingRows } = await client.query(
+        'SELECT * FROM jobs WHERE tenant_id = $1 AND idempotency_key = $2',
+        [tenantId, idempotencyKey],
+      );
+      if (existingRows.length > 0) {
+        const existing = existingRows[0];
+        if (existing.type !== input.type || existing.queue !== input.queue) {
+          throw new ConflictError(
+            'IDEMPOTENCY_KEY_CONFLICT',
+            'Idempotency-Key was already used for a different job type or queue',
+            { existing_job_id: existing.id },
+          );
+        }
+        return { job: existing, deduplicated: true };
+      }
+    }
+
+    // Enforce per-tenant queued/active job quota
+    const { rows: quotaRows } = await client.query(
+      `SELECT t.max_queued_jobs,
+              (SELECT count(*)::int FROM jobs WHERE tenant_id = $1 AND status IN ('PENDING', 'QUEUED', 'RUNNING', 'RETRY_WAIT')) AS active_count
+       FROM tenants t
+       WHERE t.id = $1`,
+      [tenantId],
+    );
+    const quota = quotaRows[0];
+    if (quota && quota.active_count >= quota.max_queued_jobs) {
+      throw new AppError(
+        429,
+        'TENANT_QUOTA_EXCEEDED',
+        `Tenant active job quota exceeded (${quota.active_count}/${quota.max_queued_jobs})`,
+      );
+    }
+
     const values = [
       tenantId,
       input.queue,

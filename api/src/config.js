@@ -8,4 +8,5 @@ export const apiConfigSchema = baseEnvSchema.extend({
   HOST: z.string().min(1).default('0.0.0.0'),
   API_RATE_LIMIT_CAPACITY: positiveInt.max(10_000).default(60),
   API_RATE_LIMIT_REFILL_PER_SEC: z.coerce.number().positive().max(5_000).default(20),
+  API_BODY_LIMIT: z.string().min(1).default('256kb'),
 });

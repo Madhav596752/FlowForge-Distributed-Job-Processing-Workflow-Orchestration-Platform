@@ -49,7 +49,8 @@ export function requireApiKey(db, requiredScope, rateLimiter) {
     const prefix = match[1];
 
     const { rows } = await db.query(
-      `SELECT k.id, k.tenant_id, k.key_hash, k.scopes, k.expires_at, k.revoked_at, t.status AS tenant_status
+      `SELECT k.id, k.tenant_id, k.key_hash, k.scopes, k.expires_at, k.revoked_at,
+              t.status AS tenant_status, t.rate_limit_capacity, t.rate_limit_refill_per_sec
        FROM api_keys k
        JOIN tenants t ON t.id = k.tenant_id
        WHERE k.key_prefix = $1`,
@@ -84,7 +85,11 @@ export function requireApiKey(db, requiredScope, rateLimiter) {
 
     if (rateLimiter) {
       try {
-        await enforceTenantRateLimit(rateLimiter, req, res, record.tenant_id);
+        const override = {
+          ...(record.rate_limit_capacity ? { capacity: Number(record.rate_limit_capacity) } : {}),
+          ...(record.rate_limit_refill_per_sec ? { refillRatePerSec: Number(record.rate_limit_refill_per_sec) } : {}),
+        };
+        await enforceTenantRateLimit(rateLimiter, req, res, record.tenant_id, override);
       } catch (err) {
         return next(err);
       }

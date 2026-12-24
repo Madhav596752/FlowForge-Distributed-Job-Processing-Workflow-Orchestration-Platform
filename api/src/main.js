@@ -35,6 +35,7 @@ async function main() {
     db,
     queue: new RedisQueue(redis),
     rateLimiter,
+    bodyLimit: config.API_BODY_LIMIT,
     checkReadiness: () => checkReadiness({ postgres: postgresCheck(db), redis: redisCheck(redis) }),
     isShuttingDown: () => shutdown.isShuttingDown,
   });

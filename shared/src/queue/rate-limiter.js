@@ -71,20 +71,24 @@ export class TokenBucketRateLimiter {
 
   /**
    * Consume `cost` tokens for `bucketId` (e.g. `tenantId`).
+   * Optional `override` lets per-tenant limits override global defaults.
    * @param {string} bucketId
    * @param {number} [cost=1]
+   * @param {{ capacity?: number, refillRatePerSec?: number }} [override]
    * @returns {Promise<{ allowed: boolean, remaining: number, retryAfterMs: number, limit: number }>}
    */
-  async consume(bucketId, cost = 1) {
+  async consume(bucketId, cost = 1, override = {}) {
+    const capacity = override.capacity ?? this.#capacity;
+    const refillRatePerSec = override.refillRatePerSec ?? this.#refillRatePerSec;
     const key = `${this.#keyPrefix}:${bucketId}`;
-    const refillPerMs = this.#refillRatePerSec / 1000;
-    const ttlMs = Math.max(10_000, Math.ceil((this.#capacity / this.#refillRatePerSec) * 1000) * 2);
+    const refillPerMs = refillRatePerSec / 1000;
+    const ttlMs = Math.max(10_000, Math.ceil((capacity / refillRatePerSec) * 1000) * 2);
 
     const result = await this.#redis.eval(
       TOKEN_BUCKET_LUA,
       1,
       key,
-      String(this.#capacity),
+      String(capacity),
       String(refillPerMs),
       String(cost),
       String(ttlMs),
@@ -95,7 +99,7 @@ export class TokenBucketRateLimiter {
       allowed: Number(allowedInt) === 1,
       remaining: Number(remaining),
       retryAfterMs: Number(retryAfterMs),
-      limit: this.#capacity,
+      limit: capacity,
     };
   }
 }

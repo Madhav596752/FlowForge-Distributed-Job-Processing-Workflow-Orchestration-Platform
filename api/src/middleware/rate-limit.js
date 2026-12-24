@@ -6,9 +6,10 @@ import { TooManyRequestsError } from '../errors.js';
  * @param {import('express').Request} req
  * @param {import('express').Response} res
  * @param {string} tenantId
+ * @param {{ capacity?: number, refillRatePerSec?: number }} [override]
  */
-export async function enforceTenantRateLimit(rateLimiter, req, res, tenantId) {
-  const result = await rateLimiter.consume(tenantId, 1);
+export async function enforceTenantRateLimit(rateLimiter, req, res, tenantId, override = {}) {
+  const result = await rateLimiter.consume(tenantId, 1, override);
   res.setHeader('X-RateLimit-Limit', String(result.limit));
   res.setHeader('X-RateLimit-Remaining', String(result.remaining));
 

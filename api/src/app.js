@@ -1,9 +1,11 @@
 import { randomUUID } from 'node:crypto';
 import express from 'express';
+import helmet from 'helmet';
 import { pinoHttp } from 'pino-http';
 import { AppError } from './errors.js';
 import { createDlqRouter } from './jobs/dlq-router.js';
 import { createJobsRouter } from './jobs/router.js';
+import { createApiKeysRouter, createAuditLogsRouter } from './keys/router.js';
 import { createSchedulesRouter } from './schedules/router.js';
 
 /** @typedef {import('@flowforge/shared').Logger} Logger */
@@ -15,6 +17,7 @@ import { createSchedulesRouter } from './schedules/router.js';
  * @property {import('@flowforge/shared').DbPool} [db]
  * @property {import('@flowforge/shared').RedisQueue} [queue]
  * @property {import('@flowforge/shared').TokenBucketRateLimiter} [rateLimiter]
+ * @property {string} [bodyLimit]
  * @property {() => Promise<ReadinessReport>} checkReadiness Injected so tests can simulate a dead dependency.
  * @property {() => boolean} isShuttingDown
  */
@@ -29,6 +32,7 @@ const REQUEST_ID_PATTERN = /^[A-Za-z0-9._-]{1,128}$/;
 export function createApp(deps) {
   const app = express();
   app.disable('x-powered-by');
+  app.use(helmet());
 
   app.use(
     pinoHttp({
@@ -44,7 +48,7 @@ export function createApp(deps) {
       autoLogging: { ignore: (req) => req.url === '/health' || req.url === '/ready' },
     }),
   );
-  app.use(express.json({ limit: '1mb' }));
+  app.use(express.json({ limit: deps.bodyLimit ?? '256kb' }));
 
   /**
    * Liveness: "is the process alive?" Never checks dependencies — a DB outage must not
@@ -68,6 +72,8 @@ export function createApp(deps) {
     app.use('/jobs', createJobsRouter({ db: deps.db, queue: deps.queue, rateLimiter: deps.rateLimiter }));
     app.use('/dlq', createDlqRouter({ db: deps.db, queue: deps.queue, rateLimiter: deps.rateLimiter }));
     app.use('/schedules', createSchedulesRouter({ db: deps.db, rateLimiter: deps.rateLimiter }));
+    app.use('/api-keys', createApiKeysRouter({ db: deps.db, rateLimiter: deps.rateLimiter }));
+    app.use('/audit-logs', createAuditLogsRouter({ db: deps.db, rateLimiter: deps.rateLimiter }));
   }
 
   app.use((req, res) => {
@@ -106,7 +112,7 @@ export function createApp(deps) {
     }
     res.status(status).json({
       error: {
-        code: 'BAD_REQUEST',
+        code: status === 413 ? 'PAYLOAD_TOO_LARGE' : 'BAD_REQUEST',
         message: err.message,
         ...(requestId ? { requestId } : {}),
       },
