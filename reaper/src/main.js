@@ -1,11 +1,10 @@
-import { bootstrapService, ConfigError, loadConfig } from '@flowforge/shared';
+import { bootstrapService, ConfigError, loadConfig, RedisQueue } from '@flowforge/shared';
 import { reaperConfigSchema } from './config.js';
+import { Reaper } from './reaper.js';
 
 /**
- * Reaper process.
- * Current scope (Phase 1): validated config, verified Postgres + Redis connections, graceful
- * shutdown. Expired-lease recovery (jobs_running_lease_idx) and Redis reconciliation
- * (jobs_runnable_idx) are added in the reaper phase.
+ * Reaper process:
+ * Recovers jobs from dead/stalled workers (expired leases) and reconciles overdue jobs.
  */
 async function main() {
   /** @type {import('./config.js').ReaperConfig} */
@@ -17,8 +16,18 @@ async function main() {
     process.exit(1);
   }
 
-  const { logger } = await bootstrapService('reaper', config);
-  logger.info({ intervalMs: config.REAPER_INTERVAL_MS }, 'reaper started (recovery loop not implemented yet)');
+  const { logger, db, redis, shutdown } = await bootstrapService('reaper', config);
+  const queue = new RedisQueue(redis);
+  const reaper = new Reaper({
+    db,
+    queue,
+    logger,
+    intervalMs: config.REAPER_INTERVAL_MS,
+    batchSize: config.REAPER_BATCH_SIZE,
+  });
+
+  shutdown.register('reaper', () => reaper.stop());
+  reaper.start();
 }
 
 void main();
