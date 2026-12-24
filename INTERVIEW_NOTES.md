@@ -182,3 +182,35 @@ When an operator calls `POST /dlq/:id/requeue`:
 3. Crucially, we **never reset `lease_version`**, and we **never delete old `job_attempts` rows**. So if a job failed twice (`lease_version = 1, 2`) and is replayed, attempt 1 of the replay gets `lease_version = 3` — preserving the full debugging history while satisfying the unique constraint.
 
 **Follow-up soundbite:** *"Reset `attempts` for the new retry budget on replay, but keep `lease_version` monotonic forever so `job_attempts` stays an immutable audit log."*
+
+
+---
+
+## Phase 5: Heartbeats, Reaper Crash Recovery & Chaos Testing
+
+### Q13: Explain **at-least-once** vs **exactly-once** delivery honestly. Why can't FlowForge promise true "exactly-once execution", and what must handlers do to be safe?
+
+**Strong Answer:**  
+In a distributed system with external side effects (sending an email via SendGrid, charging a card via Stripe, generating an S3 file), **true exactly-once execution across network boundaries is impossible** (Two Generals' Problem):
+- Suppose Worker 1 calls Stripe's `charge()` API (which **succeeds**), and **1 millisecond later** Worker 1 gets `SIGKILL` (`kill -9`) before committing `status = 'COMPLETED'` to PostgreSQL.
+- The Reaper sees the expired lease and re-queues the job. Worker 2 runs it again. That's **at-least-once delivery**.
+
+To make at-least-once behave like **"effectively-once"** safely, handlers must be **idempotent**:
+1. **Pass a deterministic idempotency key** downstream (e.g., `job.id` or `job.idempotency_key` in Stripe's `Idempotency-Key` header).
+2. **Use `UPSERT` / `ON CONFLICT DO NOTHING`** for database writes (e.g., `INSERT INTO invoices (job_id, ...) ON CONFLICT (job_id) DO NOTHING`).
+3. **Overwrite deterministic paths** for object storage (e.g., `s3://bucket/reports/${job.id}.pdf`) instead of creating random filenames on every attempt.
+4. **Never rely on in-memory state** across attempts, and respect `ctx.signal` (`AbortSignal`) so if a heartbeat detects lease loss or cancellation, the handler aborts before doing more work.
+
+**Follow-up soundbite:** *"True exactly-once across external APIs doesn't exist; production queues guarantee at-least-once delivery and achieve effectively-once outcomes through idempotent handlers."*
+
+---
+
+### Q14: How do worker heartbeats and the Reaper work together so long-running jobs don't get reaped while dead workers *do* get recovered fast?
+
+**Strong Answer:**  
+It's a **lease + heartbeat** contract:
+- Every claimed job gets a finite lease (`WORKER_LEASE_TTL_MS`, e.g., 30s) in both Redis (`ff:lease:{jobId}` + `ff:queue:processing` score) and Postgres (`jobs.lease_expires_at`).
+- While the handler runs, a background timer (`WORKER_HEARTBEAT_INTERVAL_MS`, at most half the lease TTL) calls `RENEW_LEASE_LUA` (which only extends if the worker's `leaseToken` still matches) and updates Postgres `lease_expires_at` (guarded by `lease_version`).
+- If a worker dies (`SIGKILL` / OOM), heartbeats stop, the lease expires, and the **Reaper** scans `jobs_running_lease_idx` (`WHERE status = 'RUNNING' AND lease_expires_at < now() FOR UPDATE SKIP LOCKED`), marks the attempt `LEASE_EXPIRED`, clears the Redis lease, and re-queues the job (or moves it to `DEAD_LETTER` if `attempts >= max_attempts`).
+
+**Follow-up soundbite:** *"Short leases give fast crash recovery; periodic heartbeats let healthy long-running jobs outlive the lease TTL safely."*

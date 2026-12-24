@@ -54,3 +54,12 @@
 - **Concept:** Implementing `calculateBackoffDelay` (exponential backoff + full jitter), `SCHEDULE_RETRY_LUA` (atomic lease release + `ff:queue:delayed` ZSET insertion using Redis `TIME`), `DEAD_LETTER` routing + `ff:queue:dlq`, and `GET /dlq` + `POST /dlq/:id/requeue` (`JOB_REPLAY` outbox event).
 - **Bug Risk:** Resetting `lease_version` on DLQ requeue (collides with `job_attempts_job_lease_key`), or forgetting to remove `ff:dedupe:{jobId}` / `ff:queue:dlq` on requeue.
 - **Trade-off:** Using a single `ff:queue:delayed` ZSET with encoded `<queue>:<priority>:<jobId>` members instead of one delayed ZSET per queue — simpler promotion loop (`PROMOTE_DELAYED_LUA`) at the cost of forbidding `:` in queue names (already enforced by Postgres `CHECK` constraints).
+
+
+---
+
+## Phase 5 — Worker Heartbeats, Reaper Crash Recovery & Chaos Lab
+
+- **Concept:** Extending leases via periodic heartbeats (`RENEW_LEASE_LUA` + Postgres `lease_expires_at`), recovering crashed (`SIGKILL`) workers via the `Reaper` (`jobs_running_lease_idx` + `FOR UPDATE SKIP LOCKED` -> `LEASE_EXPIRED` attempt -> re-queue or `DEAD_LETTER`), and proving zero job loss with a 3-worker, 100-job `SIGKILL` chaos script.
+- **Bug Risk:** Shared Redis `ff:*` keyspace causing parallel integration tests to delete each other's keys (fixed via per-instance `keyPrefix` isolation in `RedisQueue`), and forgetting to clear `ff:dedupe:{jobId}` when the Reaper reclaims an expired job.
+- **Trade-off:** Accepting **at-least-once** delivery (a `SIGKILL` right after a side effect but before DB commit will re-run the job) instead of pretending "exactly-once" is possible, requiring handlers to be **idempotent**.
