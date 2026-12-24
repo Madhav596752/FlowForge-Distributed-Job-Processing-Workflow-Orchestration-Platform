@@ -36,3 +36,21 @@
 - **Concept:** Implementing a custom Redis queue with 5 atomic Lua scripts (`enqueue`, `dequeue`, `renew_lease`, `ack`, `promote_delayed`), an `OutboxRelay` (`FOR UPDATE SKIP LOCKED`) bridging PostgreSQL -> Redis, a `HandlerRegistry` (`send_email`, `generate_report`, `resize_image`), and a pull-based `Worker` pool with bounded concurrency, lease heartbeats, `lease_version` fencing, and LIFO `SIGTERM` draining.
 - **Bug Risk:** Non-atomic `LPOP` + `ZADD` losing jobs on crash, zombie workers deleting another worker's Redis lease via unguarded `DEL`, and closing Postgres/Redis pools before in-flight jobs finish draining on `SIGTERM`.
 - **Trade-off:** Using Redis `LIST` + `ZSET` + custom Lua scripts instead of Redis Streams (`XREADGROUP`) — slightly more explicit Lua code to maintain, in exchange for native support for priority queues, arbitrary delayed `run_at` scheduling, and crystal-clear visibility-timeout fencing.
+
+
+---
+
+## Phase 3.5 — Concurrency Lab (Race Conditions, Redis Locks vs `SKIP LOCKED`)
+
+- **Concept:** Reproducing the TOCTOU check-then-act race condition across 3 concurrent workers, fixing it with (1) Redis `SET NX PX` + unique token + Lua compare-and-delete release, and (2) PostgreSQL `SELECT ... FOR UPDATE SKIP LOCKED`, plus demonstrating mid-job TTL expiry.
+- **Bug Risk:** Plain `DEL lockKey` deleting another worker's fresh lock after a GC pause, and assuming a Redis lock TTL guarantees single execution without heartbeats + Postgres `lease_version` fencing.
+- **Trade-off:** `SKIP LOCKED` is simpler and 100% transactional in Postgres (ideal for cron schedules), whereas Redis atomic `LPOP` + Lua leases avoid DB polling bloat at high worker counts at the cost of managing Redis lease renewal and reconciliation.
+
+
+---
+
+## Phase 4 — Exponential Backoff + Jitter, Delay Queue & DLQ
+
+- **Concept:** Implementing `calculateBackoffDelay` (exponential backoff + full jitter), `SCHEDULE_RETRY_LUA` (atomic lease release + `ff:queue:delayed` ZSET insertion using Redis `TIME`), `DEAD_LETTER` routing + `ff:queue:dlq`, and `GET /dlq` + `POST /dlq/:id/requeue` (`JOB_REPLAY` outbox event).
+- **Bug Risk:** Resetting `lease_version` on DLQ requeue (collides with `job_attempts_job_lease_key`), or forgetting to remove `ff:dedupe:{jobId}` / `ff:queue:dlq` on requeue.
+- **Trade-off:** Using a single `ff:queue:delayed` ZSET with encoded `<queue>:<priority>:<jobId>` members instead of one delayed ZSET per queue — simpler promotion loop (`PROMOTE_DELAYED_LUA`) at the cost of forbidding `:` in queue names (already enforced by Postgres `CHECK` constraints).

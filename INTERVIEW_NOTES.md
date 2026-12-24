@@ -127,3 +127,58 @@ FlowForge workers are **pull-based**:
    - Only *after* work has drained do `redis.quit()` and `db.end()` close the connections.
 
 **Follow-up soundbite:** *"Pull-based workers give natural backpressure, and LIFO shutdown drains active work before closing Redis and Postgres."*
+
+
+---
+
+## Phase 3.5: Concurrency Lab — Race Conditions, Redis Locks vs `SKIP LOCKED`
+
+### Q9: Compare Redis distributed locks (`SET key token NX PX ttl` + Lua release) vs PostgreSQL `SELECT ... FOR UPDATE SKIP LOCKED` for claiming jobs. Which do you recommend and why?
+
+**Strong Answer:**  
+Both prevent the check-then-act race condition where 3 workers claim the same job, *but* they solve different layers:
+- **`SELECT ... FOR UPDATE SKIP LOCKED`** is **simpler and strictly transactional** when your queue lives in Postgres: row-level locking is built into MVCC, requires zero extra infrastructure, and automatically releases the lock if the worker crashes mid-transaction. *However*, high-frequency polling (`SKIP LOCKED` every 100ms across 50 workers) creates Postgres connection pressure and MVCC dead-tuple bloat at high throughput.
+- **Redis `SET NX PX` + Lua release** is ultra-fast in memory and great for **coordination/rate-limiting/leader-locks**, *but* a naive `SET NX PX` lock alone still requires scanning/knowing which `jobId` to lock, and if the lock expires mid-job, two workers can still overlap unless you also fence in Postgres.
+- **Recommendation (FlowForge's Hybrid):** Use **Redis `LIST` + `DEQUEUE_LUA`** (atomic `LPOP` -> `processing` ZSET + `lease` key) for fast work distribution without DB polling, paired with **PostgreSQL `lease_version` fencing** for correctness. For low-to-medium throughput or **multi-replica cron scheduling** (`schedules` table), use **`FOR UPDATE SKIP LOCKED`**.
+
+**Follow-up soundbite:** *"Use `SKIP LOCKED` when Postgres is already your trigger source (like cron schedules); use Redis atomic `LPOP` + Lua leases + DB fencing when you need high-throughput worker dispatch without hammering Postgres."*
+
+---
+
+### Q10: What happens if a Redis lock (`SET key token NX PX 30000`) expires while Worker 1 is still running the job (e.g., due to a GC pause or slow API call)?
+
+**Strong Answer:**  
+Two dangerous things happen if you only use a naive Redis lock:
+1. **Concurrent duplicate execution:** Once `30000ms` passes, Redis auto-deletes the key. Worker 2 calls `SET ... NX PX`, **succeeds**, and starts running the exact same job while Worker 1 is still running it.
+2. **Accidental unlock (if you used plain `DEL`):** When Worker 1 finishes and runs `DEL lockKey`, it **deletes Worker 2's active lock**, letting Worker 3 enter too!
+
+FlowForge prevents #2 with a **unique token + Lua compare-and-delete** (`GET == token` before `DEL`), prevents premature expiry with **periodic lease heartbeats** (`RENEW_LEASE_LUA`), and prevents #1 from corrupting state with **PostgreSQL fencing (`WHERE id = $1 AND lease_version = $2`)** + **idempotent handlers**.
+
+**Follow-up soundbite:** *"A unique token + Lua release stops Worker 1 from breaking Worker 2's lock, but only heartbeats + storage-layer fencing (`lease_version`) stop stale writes."*
+
+
+---
+
+## Phase 4: Exponential Backoff, Delay Queue & Dead-Letter Queue (DLQ)
+
+### Q11: Why does FlowForge use Exponential Backoff with **Full Jitter** instead of a fixed retry delay or deterministic exponential backoff?
+
+**Strong Answer:**  
+Suppose 1,000 jobs fail at the exact same second because a downstream payment gateway blips for 2 seconds:
+- With a **fixed delay** (e.g., always 5s) or **deterministic exponential backoff** (`1s, 2s, 4s`), all 1,000 jobs wake up in synchronized waves and hammer the recovering API at the exact same millisecond — the **thundering herd** problem.
+- With **Exponential Backoff + Full Jitter**, we compute `cap = min(maxDelayMs, baseDelayMs * 2^(attempt - 1))` and pick `random(0, cap)`. That spreads the 1,000 retries evenly across `[0, cap]`, giving the downstream service breathing room to recover while still backing off exponentially on repeated failures.
+
+**Follow-up soundbite:** *"Exponential backoff reduces retry rate over time; full jitter breaks synchronization so retries don't create thundering herds."*
+
+---
+
+### Q12: How does your Dead-Letter Queue (DLQ) requeue preserve audit history without hitting unique constraint errors?
+
+**Strong Answer:**  
+In FlowForge, `jobs` holds the current state (`DEAD_LETTER`) and `job_attempts` holds the immutable timeline of every try, keyed by `(job_id, lease_version)`.
+When an operator calls `POST /dlq/:id/requeue`:
+1. Inside a transaction (`FOR UPDATE`), we verify `status === 'DEAD_LETTER'` (returning `409 JOB_NOT_DEAD` otherwise).
+2. We reset `status = 'PENDING'`, `attempts = 0`, increment `replay_count`, clear `finished_at`/`last_error`, and insert a `JOB_REPLAY` event into `outbox_events`.
+3. Crucially, we **never reset `lease_version`**, and we **never delete old `job_attempts` rows**. So if a job failed twice (`lease_version = 1, 2`) and is replayed, attempt 1 of the replay gets `lease_version = 3` — preserving the full debugging history while satisfying the unique constraint.
+
+**Follow-up soundbite:** *"Reset `attempts` for the new retry budget on replay, but keep `lease_version` monotonic forever so `job_attempts` stays an immutable audit log."*
