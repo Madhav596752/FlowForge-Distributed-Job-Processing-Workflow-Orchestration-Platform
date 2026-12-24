@@ -48,6 +48,7 @@ async function main() {
     retryBaseMs: config.WORKER_RETRY_BASE_MS,
     retryMaxMs: config.WORKER_RETRY_MAX_MS,
     retryJitter: config.WORKER_RETRY_JITTER,
+    typeConcurrencyLimits: config.WORKER_TYPE_CONCURRENCY,
   });
 
   // Registered LAST => runs FIRST on shutdown (drains jobs before Redis/Postgres close).

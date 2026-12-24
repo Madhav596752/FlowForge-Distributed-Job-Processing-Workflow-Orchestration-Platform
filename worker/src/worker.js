@@ -43,6 +43,8 @@ export class Worker {
   #retryJitter;
   /** @type {() => number} */
   #random;
+  /** @type {Record<string, number>} */
+  #typeConcurrencyLimits;
 
   /** @type {Set<Promise<void>>} */
   #inFlight = new Set();
@@ -73,6 +75,7 @@ export class Worker {
    *   retryMaxMs?: number,
    *   retryJitter?: boolean,
    *   random?: () => number,
+   *   typeConcurrencyLimits?: Record<string, number>,
    * }} options
    */
   constructor({
@@ -90,6 +93,7 @@ export class Worker {
     retryMaxMs = 60_000,
     retryJitter = true,
     random = Math.random,
+    typeConcurrencyLimits = {},
   }) {
     this.#workerId = workerId;
     this.#db = db;
@@ -105,6 +109,7 @@ export class Worker {
     this.#retryMaxMs = retryMaxMs;
     this.#retryJitter = retryJitter;
     this.#random = random;
+    this.#typeConcurrencyLimits = typeConcurrencyLimits;
   }
 
   /** @returns {number} */
@@ -172,14 +177,22 @@ export class Worker {
   }
 
   /**
-   * Build priority-ordered ready keys with anti-starvation rotation:
-   * 8 out of 9 cycles check high -> normal -> low; every 9th checks low -> normal -> high.
+   * Build priority-ordered ready keys with weighted anti-starvation rotation (5:3:2):
+   * - Cycles 0..4: high -> normal -> low
+   * - Cycles 5..7: normal -> high -> low
+   * - Cycles 8..9: low -> normal -> high
+   * Ensures high priority jumps the queue while preventing normal/low starvation.
    * @returns {string[]}
    */
   #readyKeysForCycle() {
-    this.#pollCycle = (this.#pollCycle + 1) % 9;
+    this.#pollCycle = (this.#pollCycle + 1) % 10;
     /** @type {Array<'high' | 'normal' | 'low'>} */
-    const priorities = this.#pollCycle === 0 ? ['low', 'normal', 'high'] : ['high', 'normal', 'low'];
+    const priorities =
+      this.#pollCycle < 5
+        ? ['high', 'normal', 'low']
+        : this.#pollCycle < 8
+          ? ['normal', 'high', 'low']
+          : ['low', 'normal', 'high'];
     /** @type {string[]} */
     const keys = [];
     for (const priority of priorities) {
@@ -248,8 +261,45 @@ export class Worker {
    * @returns {Promise<void>}
    */
   async #executeJob(jobId, leaseToken) {
+    let acquiredTypeSlot = null;
+    if (Object.keys(this.#typeConcurrencyLimits).length > 0) {
+      const { rows } = await this.#db.query('SELECT id, type, queue, priority, status FROM jobs WHERE id = $1', [
+        jobId,
+      ]);
+      const meta = rows[0];
+      if (!meta) {
+        await this.#safeAck(jobId, leaseToken);
+        return;
+      }
+      const typeLimit = this.#typeConcurrencyLimits[meta.type];
+      if (typeLimit !== undefined) {
+        const acquired = await this.#queue.acquireTypeSlot({
+          jobType: meta.type,
+          jobId,
+          limit: typeLimit,
+          leaseTtlMs: this.#leaseTtlMs,
+        });
+        if (!acquired) {
+          // Defer briefly without burning an attempt in job_attempts
+          await this.#queue.scheduleRetry({
+            jobId,
+            queue: meta.queue,
+            priority: meta.priority,
+            workerId: this.#workerId,
+            leaseToken,
+            delayMs: 75,
+          });
+          return;
+        }
+        acquiredTypeSlot = meta.type;
+      }
+    }
+
     const job = await this.#claimJob(jobId);
     if (!job) {
+      if (acquiredTypeSlot) {
+        await this.#queue.releaseTypeSlot({ jobType: acquiredTypeSlot, jobId }).catch(() => undefined);
+      }
       // Job was cancelled or already claimed/terminal: release the Redis entry cleanly.
       await this.#safeAck(jobId, leaseToken);
       return;
@@ -318,6 +368,8 @@ export class Worker {
           } else if (rows[0].cancel_requested) {
             cancelled = true;
             ac.abort();
+          } else if (acquiredTypeSlot) {
+            await this.#queue.renewTypeSlot({ jobType: acquiredTypeSlot, jobId: job.id, leaseTtlMs: this.#leaseTtlMs });
           }
         } catch (err) {
           log.warn({ err }, 'job lease heartbeat failed');
@@ -388,6 +440,9 @@ export class Worker {
     } finally {
       clearTimeout(timeoutTimer);
       clearInterval(hbTimer);
+      if (acquiredTypeSlot) {
+        await this.#queue.releaseTypeSlot({ jobType: acquiredTypeSlot, jobId: job.id }).catch(() => undefined);
+      }
     }
   }
 

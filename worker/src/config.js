@@ -34,6 +34,23 @@ export const workerConfigSchema = baseEnvSchema
     WORKER_RETRY_MAX_MS: positiveInt.max(3_600_000).default(60_000),
     /** Apply full jitter to retry delays to avoid thundering herds. */
     WORKER_RETRY_JITTER: booleanFromEnv.default(true),
+    /** Optional per-job-type cluster-wide concurrency limits, e.g. "generate_report=2,resize_image=4". */
+    WORKER_TYPE_CONCURRENCY: z
+      .string()
+      .default('')
+      .transform((raw) => {
+        /** @type {Record<string, number>} */
+        const map = {};
+        for (const entry of raw.split(',').map((s) => s.trim()).filter(Boolean)) {
+          const [type, limitStr] = entry.split('=').map((s) => s.trim());
+          const limit = Number(limitStr);
+          if (!type || !Number.isInteger(limit) || limit <= 0) {
+            throw new Error(`invalid entry "${entry}" (expected type=positiveInt)`);
+          }
+          map[type] = limit;
+        }
+        return map;
+      }),
   })
   .superRefine((cfg, ctx) => {
     // Cross-field rule: we must get at least 2 heartbeats in per lease, otherwise ONE slow
