@@ -8,6 +8,7 @@
     ".": "./src/index.js"
   },
   "dependencies": {
+    "cron-parser": "^5.11.0",
     "dotenv": "^17.4.2",
     "ioredis": "^5.11.1",
     "pg": "^8.23.1",
