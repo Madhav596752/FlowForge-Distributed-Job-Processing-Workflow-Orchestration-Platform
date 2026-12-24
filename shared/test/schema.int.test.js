@@ -72,7 +72,7 @@ describe('migrations', () => {
   it('apply cleanly and leave nothing pending', async () => {
     const status = await new Migrator({ connectionString: db.url, migrationsDir: repoMigrationsDir, logger }).status();
     expect(status.pending).toEqual([]);
-    expect(status.applied.map((m) => m.version)).toEqual(['0001', '0002', '0003', '0004', '0005']);
+    expect(status.applied.map((m) => m.version)).toEqual(['0001', '0002', '0003', '0004', '0005', '0006']);
   });
 });
 

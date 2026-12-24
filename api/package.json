@@ -10,6 +10,7 @@
   "dependencies": {
     "@flowforge/shared": "*",
     "express": "^5.3.0",
+    "helmet": "^8.3.1",
     "pino-http": "^10.5.0",
     "zod": "^4.6.7"
   }
