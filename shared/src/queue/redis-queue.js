@@ -16,6 +16,7 @@ export function readyQueueKey(queue, priority) {
 
 export const DELAYED_QUEUE_KEY = `${KEY_PREFIX}:queue:delayed`;
 export const PROCESSING_QUEUE_KEY = `${KEY_PREFIX}:queue:processing`;
+export const DLQ_KEY = `${KEY_PREFIX}:queue:dlq`;
 export const LEASE_KEY_PREFIX = `${KEY_PREFIX}:lease:`;
 export const DEDUPE_KEY_PREFIX = `${KEY_PREFIX}:dedupe:`;
 export const WORKER_HB_PREFIX = `${KEY_PREFIX}:worker:hb:`;
@@ -170,6 +171,39 @@ end
 return #members
 `;
 
+/**
+ * Atomically ack the current lease AND schedule the job into the delayed ZSET using Redis server TIME.
+ *
+ * KEYS: [processingKey, leaseKey, dedupeKey, delayedKey]
+ * ARGV: [jobId, expectedLeaseValue, delayedMember, delayMs, dedupeTtlSeconds]
+ * Returns: 1 if scheduled, 0 if lease token mismatched.
+ */
+const SCHEDULE_RETRY_LUA = `
+local processingKey = KEYS[1]
+local leaseKey = KEYS[2]
+local dedupeKey = KEYS[3]
+local delayedKey = KEYS[4]
+local jobId = ARGV[1]
+local expectedValue = ARGV[2]
+local delayedMember = ARGV[3]
+local delayMs = tonumber(ARGV[4])
+local dedupeTtl = tonumber(ARGV[5])
+
+local current = redis.call('GET', leaseKey)
+if current ~= expectedValue then
+  return 0
+end
+
+local t = redis.call('TIME')
+local nowMs = tonumber(t[1]) * 1000 + math.floor(tonumber(t[2]) / 1000)
+
+redis.call('DEL', leaseKey)
+redis.call('ZREM', processingKey, jobId)
+redis.call('SET', dedupeKey, '1', 'EX', dedupeTtl)
+redis.call('ZADD', delayedKey, nowMs + delayMs, delayedMember)
+return 1
+`;
+
 export class RedisQueue {
   /** @type {import('ioredis').Redis} */
   #redis;
@@ -274,6 +308,58 @@ export class RedisQueue {
       leaseValue,
     );
     return Number(res) === 1;
+  }
+
+  /**
+   * Atomically release the active lease and place the job in the delayed ZSET for retry.
+   * @param {{
+   *   jobId: string,
+   *   queue: string,
+   *   priority: 'high' | 'normal' | 'low',
+   *   workerId: string,
+   *   leaseToken: string,
+   *   delayMs: number,
+   *   dedupeTtlSeconds?: number,
+   * }} params
+   * @returns {Promise<boolean>}
+   */
+  async scheduleRetry({ jobId, queue, priority, workerId, leaseToken, delayMs, dedupeTtlSeconds = 86_400 }) {
+    const leaseKey = `${LEASE_KEY_PREFIX}${jobId}`;
+    const dedupeKey = `${DEDUPE_KEY_PREFIX}${jobId}`;
+    const leaseValue = `${workerId}:${leaseToken}`;
+    const delayedMember = `${queue}:${priority}:${jobId}`;
+    const res = await this.#redis.eval(
+      SCHEDULE_RETRY_LUA,
+      4,
+      PROCESSING_QUEUE_KEY,
+      leaseKey,
+      dedupeKey,
+      DELAYED_QUEUE_KEY,
+      jobId,
+      leaseValue,
+      delayedMember,
+      String(Math.max(0, Math.trunc(delayMs))),
+      String(dedupeTtlSeconds),
+    );
+    return Number(res) === 1;
+  }
+
+  /**
+   * Record a job in the Redis Dead-Letter ZSET (scored by dead-lettered timestamp).
+   * @param {string} jobId
+   * @returns {Promise<void>}
+   */
+  async pushDlq(jobId) {
+    await this.#redis.zadd(DLQ_KEY, Date.now(), jobId);
+  }
+
+  /**
+   * Remove a job from the Redis Dead-Letter ZSET (e.g., upon manual requeue).
+   * @param {string} jobId
+   * @returns {Promise<void>}
+   */
+  async removeDlq(jobId) {
+    await this.#redis.zrem(DLQ_KEY, jobId);
   }
 
   /**

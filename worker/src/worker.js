@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { readyQueueKey, withTransaction } from '@flowforge/shared';
+import { calculateBackoffDelay, readyQueueKey, withTransaction } from '@flowforge/shared';
 import { JobExecutionError } from './handlers/registry.js';
 
 /** @typedef {import('@flowforge/shared').DbPool} DbPool */
@@ -35,6 +35,14 @@ export class Worker {
   #heartbeatIntervalMs;
   /** @type {number} */
   #pollIntervalMs;
+  /** @type {number} */
+  #retryBaseMs;
+  /** @type {number} */
+  #retryMaxMs;
+  /** @type {boolean} */
+  #retryJitter;
+  /** @type {() => number} */
+  #random;
 
   /** @type {Set<Promise<void>>} */
   #inFlight = new Set();
@@ -61,6 +69,10 @@ export class Worker {
    *   leaseTtlMs?: number,
    *   heartbeatIntervalMs?: number,
    *   pollIntervalMs?: number,
+   *   retryBaseMs?: number,
+   *   retryMaxMs?: number,
+   *   retryJitter?: boolean,
+   *   random?: () => number,
    * }} options
    */
   constructor({
@@ -74,6 +86,10 @@ export class Worker {
     leaseTtlMs = 30_000,
     heartbeatIntervalMs = 5_000,
     pollIntervalMs = 200,
+    retryBaseMs = 1_000,
+    retryMaxMs = 60_000,
+    retryJitter = true,
+    random = Math.random,
   }) {
     this.#workerId = workerId;
     this.#db = db;
@@ -85,6 +101,10 @@ export class Worker {
     this.#leaseTtlMs = leaseTtlMs;
     this.#heartbeatIntervalMs = heartbeatIntervalMs;
     this.#pollIntervalMs = pollIntervalMs;
+    this.#retryBaseMs = retryBaseMs;
+    this.#retryMaxMs = retryMaxMs;
+    this.#retryJitter = retryJitter;
+    this.#random = random;
   }
 
   /** @returns {number} */
@@ -173,6 +193,7 @@ export class Worker {
   async #runLoop() {
     while (!this.#stopping) {
       try {
+        await this.#queue.promoteDelayed(50);
         while (!this.#stopping && this.#inFlight.size < this.#concurrency) {
           const leaseToken = randomUUID();
           const jobId = await this.#queue.dequeue({
@@ -475,6 +496,14 @@ export class Worker {
   }) {
     const canRetry = !cancelled && retryable && Number(job.attempts) < Number(job.max_attempts);
     const nextStatus = cancelled ? 'CANCELLED' : canRetry ? 'RETRY_WAIT' : 'DEAD_LETTER';
+    const backoff = canRetry
+      ? calculateBackoffDelay(Number(job.attempts), {
+          baseDelayMs: this.#retryBaseMs,
+          maxDelayMs: this.#retryMaxMs,
+          jitter: this.#retryJitter,
+          random: this.#random,
+        })
+      : null;
 
     const committed = await withTransaction(this.#db, async (client) => {
       const updated = await client.query(
@@ -482,12 +511,12 @@ export class Worker {
          SET status = $1,
              last_error = $2,
              finished_at = CASE WHEN $1 IN ('CANCELLED', 'DEAD_LETTER') THEN now() ELSE NULL END,
-             run_at = CASE WHEN $1 = 'RETRY_WAIT' THEN now() + interval '5 seconds' ELSE run_at END,
+             run_at = CASE WHEN $1 = 'RETRY_WAIT' THEN now() + ($5 || ' milliseconds')::interval ELSE run_at END,
              locked_by = NULL,
              lease_expires_at = NULL
          WHERE id = $3 AND lease_version = $4
          RETURNING id`,
-        [nextStatus, `${errorCode}: ${errorMessage}`, job.id, job.lease_version],
+        [nextStatus, `${errorCode}: ${errorMessage}`, job.id, job.lease_version, backoff?.delayMs ?? 0],
       );
       if (updated.rowCount === 0) return false;
 
@@ -510,7 +539,34 @@ export class Worker {
       return;
     }
 
+    if (canRetry && backoff) {
+      try {
+        await this.#queue.scheduleRetry({
+          jobId: String(job.id),
+          queue: String(job.queue),
+          priority: /** @type {'high' | 'normal' | 'low'} */ (job.priority),
+          workerId: this.#workerId,
+          leaseToken,
+          delayMs: backoff.delayMs,
+        });
+      } catch (err) {
+        log.warn({ err }, 'failed to schedule retry in Redis; reconciler will recover');
+      }
+      log.warn(
+        { nextStatus, delayMs: backoff.delayMs, capMs: backoff.capMs, errorCode, errorMessage, durationMs },
+        'job scheduled for retry',
+      );
+      return;
+    }
+
     await this.#safeAck(String(job.id), leaseToken);
+    if (nextStatus === 'DEAD_LETTER') {
+      try {
+        await this.#queue.pushDlq(String(job.id));
+      } catch (err) {
+        log.warn({ err }, 'failed to push job to Redis DLQ ZSET');
+      }
+    }
     log.warn({ nextStatus, errorCode, errorMessage, durationMs }, 'job attempt did not succeed');
   }
 

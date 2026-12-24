@@ -45,6 +45,9 @@ async function main() {
     leaseTtlMs: config.WORKER_LEASE_TTL_MS,
     heartbeatIntervalMs: config.WORKER_HEARTBEAT_INTERVAL_MS,
     pollIntervalMs: config.WORKER_POLL_INTERVAL_MS,
+    retryBaseMs: config.WORKER_RETRY_BASE_MS,
+    retryMaxMs: config.WORKER_RETRY_MAX_MS,
+    retryJitter: config.WORKER_RETRY_JITTER,
   });
 
   // Registered LAST => runs FIRST on shutdown (drains jobs before Redis/Postgres close).

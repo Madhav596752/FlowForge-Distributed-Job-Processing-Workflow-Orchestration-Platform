@@ -1,4 +1,4 @@
-import { baseEnvSchema, positiveInt } from '@flowforge/shared';
+import { baseEnvSchema, booleanFromEnv, positiveInt } from '@flowforge/shared';
 import { z } from 'zod';
 
 /** @typedef {z.infer<typeof workerConfigSchema>} WorkerConfig */
@@ -28,6 +28,12 @@ export const workerConfigSchema = baseEnvSchema
     WORKER_HANDLER_DURATION_MS: z.coerce.number().int().min(0).max(60_000).default(150),
     /** Default simulated failure rate (0.0 to 1.0) for built-in sample handlers. */
     WORKER_HANDLER_FAILURE_RATE: z.coerce.number().min(0).max(1).default(0),
+    /** Base delay (ms) for exponential retry backoff. */
+    WORKER_RETRY_BASE_MS: positiveInt.max(300_000).default(1_000),
+    /** Maximum delay cap (ms) for exponential retry backoff. */
+    WORKER_RETRY_MAX_MS: positiveInt.max(3_600_000).default(60_000),
+    /** Apply full jitter to retry delays to avoid thundering herds. */
+    WORKER_RETRY_JITTER: booleanFromEnv.default(true),
   })
   .superRefine((cfg, ctx) => {
     // Cross-field rule: we must get at least 2 heartbeats in per lease, otherwise ONE slow
