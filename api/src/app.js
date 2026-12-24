@@ -4,6 +4,7 @@ import { pinoHttp } from 'pino-http';
 import { AppError } from './errors.js';
 import { createDlqRouter } from './jobs/dlq-router.js';
 import { createJobsRouter } from './jobs/router.js';
+import { createSchedulesRouter } from './schedules/router.js';
 
 /** @typedef {import('@flowforge/shared').Logger} Logger */
 /** @typedef {import('@flowforge/shared').ReadinessReport} ReadinessReport */
@@ -65,6 +66,7 @@ export function createApp(deps) {
   if (deps.db) {
     app.use('/jobs', createJobsRouter({ db: deps.db, queue: deps.queue }));
     app.use('/dlq', createDlqRouter({ db: deps.db, queue: deps.queue }));
+    app.use('/schedules', createSchedulesRouter({ db: deps.db }));
   }
 
   app.use((req, res) => {
