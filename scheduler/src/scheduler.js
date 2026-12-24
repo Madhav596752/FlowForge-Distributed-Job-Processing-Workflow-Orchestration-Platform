@@ -29,6 +29,8 @@ export class Scheduler {
   #loopPromise = null;
   /** @type {(() => void) | null} */
   #wakeSleep = null;
+  /** @type {ReturnType<import('@flowforge/shared').createMetrics> | null} */
+  #metrics;
 
   /**
    * @param {{
@@ -37,14 +39,16 @@ export class Scheduler {
    *   logger: Logger,
    *   tickMs?: number,
    *   batchSize?: number,
+   *   metrics?: ReturnType<import('@flowforge/shared').createMetrics> | null,
    * }} options
    */
-  constructor({ db, queue = null, logger, tickMs = 1_000, batchSize = 50 }) {
+  constructor({ db, queue = null, logger, tickMs = 1_000, batchSize = 50, metrics = null }) {
     this.#db = db;
     this.#queue = queue;
     this.#logger = logger.child({ component: 'scheduler' });
     this.#tickMs = tickMs;
     this.#batchSize = batchSize;
+    this.#metrics = metrics;
   }
 
   /**
@@ -81,12 +85,13 @@ export class Scheduler {
 
         if (plan.shouldFire) {
           const idempotencyKey = `schedule:${s.id}:${scheduledFor.toISOString()}`;
+          const correlationId = idempotencyKey;
           const inserted = await client.query(
             `INSERT INTO jobs (
                tenant_id, queue, type, payload, priority, max_attempts, timeout_ms,
-               schedule_id, scheduled_for, idempotency_key
+               schedule_id, scheduled_for, idempotency_key, correlation_id
              )
-             VALUES ($1, $2, $3, $4::jsonb, $5, $6, $7, $8, $9, $10)
+             VALUES ($1, $2, $3, $4::jsonb, $5, $6, $7, $8, $9, $10, $11)
              ON CONFLICT (schedule_id, scheduled_for) WHERE schedule_id IS NOT NULL DO NOTHING
              RETURNING id`,
             [
@@ -100,6 +105,7 @@ export class Scheduler {
               s.id,
               scheduledFor,
               idempotencyKey,
+              correlationId,
             ],
           );
 
@@ -107,6 +113,11 @@ export class Scheduler {
             await client.query(`INSERT INTO outbox_events (job_id, event_type) VALUES ($1, 'JOB_ENQUEUE')`, [
               inserted.rows[0].id,
             ]);
+            this.#metrics?.jobsEnqueued.inc({ queue: s.queue, priority: s.priority });
+            this.#logger.debug(
+              { job_id: inserted.rows[0].id, schedule_id: s.id, correlation_id: correlationId },
+              'scheduled job created',
+            );
             firedCount += 1;
           }
 

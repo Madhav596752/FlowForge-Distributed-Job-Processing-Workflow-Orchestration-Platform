@@ -12,10 +12,10 @@ import {
 
 /**
  * Create the `/jobs` router.
- * @param {{ db: import('@flowforge/shared').DbPool, queue?: import('@flowforge/shared').RedisQueue }} deps
+ * @param {{ db: import('@flowforge/shared').DbPool, queue?: import('@flowforge/shared').RedisQueue, rateLimiter?: import('@flowforge/shared').TokenBucketRateLimiter, metrics?: ReturnType<import('@flowforge/shared').createMetrics> }} deps
  * @returns {import('express').Router}
  */
-export function createJobsRouter({ db, queue, rateLimiter }) {
+export function createJobsRouter({ db, queue, rateLimiter, metrics }) {
   const router = Router();
 
   router.post('/', requireApiKey(db, 'jobs:write', rateLimiter), async (req, res) => {
@@ -24,14 +24,21 @@ export function createJobsRouter({ db, queue, rateLimiter }) {
     const idempotencyKey =
       rawIdemKey !== undefined ? parseWithSchema(idempotencyKeySchema, rawIdemKey, 'Invalid Idempotency-Key') : undefined;
 
+    const correlationId = typeof req.id === 'string' ? req.id : undefined;
+
     const { job, deduplicated } = await createJob(db, {
       tenantId: req.auth.tenantId,
       input,
       idempotencyKey,
+      correlationId,
     });
 
+    if (!deduplicated && metrics) {
+      metrics.jobsEnqueued.inc({ queue: job.queue, priority: job.priority });
+    }
+
     req.log.info(
-      { job_id: job.id, tenant_id: req.auth.tenantId, queue: job.queue, type: job.type, deduplicated },
+      { job_id: job.id, correlation_id: correlationId, tenant_id: req.auth.tenantId, queue: job.queue, type: job.type, deduplicated },
       deduplicated ? 'job deduplicated by idempotency key' : 'job created',
     );
 

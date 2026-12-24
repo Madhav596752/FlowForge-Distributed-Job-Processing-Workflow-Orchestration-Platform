@@ -1,6 +1,14 @@
 import { randomUUID } from 'node:crypto';
 import { hostname } from 'node:os';
-import { bootstrapService, ConfigError, loadConfig, OutboxRelay, RedisQueue } from '@flowforge/shared';
+import {
+  bootstrapService,
+  ConfigError,
+  createMetrics,
+  loadConfig,
+  OutboxRelay,
+  RedisQueue,
+  startMetricsServer,
+} from '@flowforge/shared';
 import { workerConfigSchema } from './config.js';
 import { createDefaultRegistry } from './handlers/sample-handlers.js';
 import { Worker } from './worker.js';
@@ -29,10 +37,16 @@ async function main() {
 
   const queue = new RedisQueue(redis);
   const relay = new OutboxRelay({ db, queue, logger });
+  const metrics = createMetrics('worker');
   const registry = createDefaultRegistry({
     defaultDurationMs: config.WORKER_HANDLER_DURATION_MS,
     defaultFailureRate: config.WORKER_HANDLER_FAILURE_RATE,
   });
+
+  if (config.METRICS_PORT > 0) {
+    const metricsServer = await startMetricsServer({ port: config.METRICS_PORT, metrics, logger });
+    shutdown.register('metrics-server', () => metricsServer.close());
+  }
 
   const worker = new Worker({
     workerId,
@@ -40,6 +54,7 @@ async function main() {
     queue,
     registry,
     logger,
+    metrics,
     queues: config.WORKER_QUEUES,
     concurrency: config.WORKER_CONCURRENCY,
     leaseTtlMs: config.WORKER_LEASE_TTL_MS,

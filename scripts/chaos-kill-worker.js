@@ -55,6 +55,7 @@ async function main() {
     WORKER_HANDLER_DURATION_MS: '80',
     WORKER_HANDLER_FAILURE_RATE: '0',
     WORKER_QUEUES: 'default',
+    METRICS_PORT: '0',
   };
 
   /** @type {import('node:child_process').ChildProcess[]} */
@@ -67,7 +68,7 @@ async function main() {
       spawnService('worker/src/main.js', workerEnv),
       spawnService('worker/src/main.js', workerEnv),
     ];
-    const reaper = spawnService('reaper/src/main.js', { REAPER_INTERVAL_MS: '300' });
+    const reaper = spawnService('reaper/src/main.js', { REAPER_INTERVAL_MS: '300', METRICS_PORT: '0' });
     children.push(...workers, reaper);
 
     // Give processes a brief moment to connect to Postgres & Redis

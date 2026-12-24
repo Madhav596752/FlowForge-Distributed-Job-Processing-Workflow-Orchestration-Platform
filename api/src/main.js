@@ -33,6 +33,7 @@ async function main() {
   const app = createApp({
     logger,
     db,
+    redis,
     queue: new RedisQueue(redis),
     rateLimiter,
     bodyLimit: config.API_BODY_LIMIT,

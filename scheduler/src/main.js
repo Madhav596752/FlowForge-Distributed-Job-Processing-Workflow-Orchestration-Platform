@@ -1,4 +1,11 @@
-import { bootstrapService, ConfigError, loadConfig, RedisQueue } from '@flowforge/shared';
+import {
+  bootstrapService,
+  ConfigError,
+  createMetrics,
+  loadConfig,
+  RedisQueue,
+  startMetricsServer,
+} from '@flowforge/shared';
 import { schedulerConfigSchema } from './config.js';
 import { Scheduler } from './scheduler.js';
 
@@ -19,12 +26,20 @@ async function main() {
 
   const { logger, db, redis, shutdown } = await bootstrapService('scheduler', config);
   const queue = new RedisQueue(redis);
+  const metrics = createMetrics('scheduler');
+
+  if (config.METRICS_PORT > 0) {
+    const metricsServer = await startMetricsServer({ port: config.METRICS_PORT, metrics, logger });
+    shutdown.register('metrics-server', () => metricsServer.close());
+  }
+
   const scheduler = new Scheduler({
     db,
     queue,
     logger,
     tickMs: config.SCHEDULER_TICK_MS,
     batchSize: config.SCHEDULER_BATCH_SIZE,
+    metrics,
   });
 
   shutdown.register('scheduler', () => scheduler.stop());

@@ -1,4 +1,11 @@
-import { bootstrapService, ConfigError, loadConfig, RedisQueue } from '@flowforge/shared';
+import {
+  bootstrapService,
+  ConfigError,
+  createMetrics,
+  loadConfig,
+  RedisQueue,
+  startMetricsServer,
+} from '@flowforge/shared';
 import { reaperConfigSchema } from './config.js';
 import { Reaper } from './reaper.js';
 
@@ -18,12 +25,20 @@ async function main() {
 
   const { logger, db, redis, shutdown } = await bootstrapService('reaper', config);
   const queue = new RedisQueue(redis);
+  const metrics = createMetrics('reaper');
+
+  if (config.METRICS_PORT > 0) {
+    const metricsServer = await startMetricsServer({ port: config.METRICS_PORT, metrics, logger });
+    shutdown.register('metrics-server', () => metricsServer.close());
+  }
+
   const reaper = new Reaper({
     db,
     queue,
     logger,
     intervalMs: config.REAPER_INTERVAL_MS,
     batchSize: config.REAPER_BATCH_SIZE,
+    metrics,
   });
 
   shutdown.register('reaper', () => reaper.stop());

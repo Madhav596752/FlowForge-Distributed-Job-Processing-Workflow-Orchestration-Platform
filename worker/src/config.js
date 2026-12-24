@@ -34,6 +34,8 @@ export const workerConfigSchema = baseEnvSchema
     WORKER_RETRY_MAX_MS: positiveInt.max(3_600_000).default(60_000),
     /** Apply full jitter to retry delays to avoid thundering herds. */
     WORKER_RETRY_JITTER: booleanFromEnv.default(true),
+    /** Optional HTTP port for Prometheus /metrics (0 disables). */
+    METRICS_PORT: z.coerce.number().int().min(0).max(65_535).default(9101),
     /** Optional per-job-type cluster-wide concurrency limits, e.g. "generate_report=2,resize_image=4". */
     WORKER_TYPE_CONCURRENCY: z
       .string()

@@ -45,6 +45,8 @@ export class Worker {
   #random;
   /** @type {Record<string, number>} */
   #typeConcurrencyLimits;
+  /** @type {ReturnType<import('@flowforge/shared').createMetrics> | null} */
+  #metrics;
 
   /** @type {Set<Promise<void>>} */
   #inFlight = new Set();
@@ -76,6 +78,7 @@ export class Worker {
    *   retryJitter?: boolean,
    *   random?: () => number,
    *   typeConcurrencyLimits?: Record<string, number>,
+   *   metrics?: ReturnType<import('@flowforge/shared').createMetrics> | null,
    * }} options
    */
   constructor({
@@ -94,6 +97,7 @@ export class Worker {
     retryJitter = true,
     random = Math.random,
     typeConcurrencyLimits = {},
+    metrics = null,
   }) {
     this.#workerId = workerId;
     this.#db = db;
@@ -110,6 +114,7 @@ export class Worker {
     this.#retryJitter = retryJitter;
     this.#random = random;
     this.#typeConcurrencyLimits = typeConcurrencyLimits;
+    this.#metrics = metrics;
   }
 
   /** @returns {number} */
@@ -307,6 +312,7 @@ export class Worker {
 
     const log = this.#logger.child({
       job_id: job.id,
+      correlation_id: job.correlation_id ?? null,
       queue: job.queue,
       type: job.type,
       attempt: job.attempts,
@@ -351,6 +357,7 @@ export class Worker {
             leaseTtlMs: this.#leaseTtlMs,
           });
           if (!ok) {
+            this.#metrics?.lockFailures.inc({ source: 'redis_token_mismatch' });
             leaseLost = true;
             ac.abort();
             return;
@@ -363,6 +370,7 @@ export class Worker {
             [this.#leaseTtlMs, job.id, job.lease_version],
           );
           if (rows.length === 0) {
+            this.#metrics?.lockFailures.inc({ source: 'stale_lease_db' });
             leaseLost = true;
             ac.abort();
           } else if (rows[0].cancel_requested) {
@@ -400,11 +408,14 @@ export class Worker {
       const durationMs = Math.max(0, Math.round(performance.now() - startedPerf));
       const committed = await this.#recordSuccess(job, result ?? {}, durationMs);
       if (!committed) {
+        this.#metrics?.lockFailures.inc({ source: 'stale_lease_db' });
         log.warn('stale lease_version rejected on completion; discarding');
         return;
       }
 
       await this.#safeAck(job.id, leaseToken);
+      this.#metrics?.jobsCompleted.inc({ queue: job.queue, type: job.type });
+      this.#metrics?.jobDurationSeconds.observe({ queue: job.queue, type: job.type }, durationMs / 1000);
       log.info({ durationMs }, 'job completed');
     } catch (err) {
       if (leaseLost) {
@@ -590,11 +601,16 @@ export class Worker {
     });
 
     if (!committed) {
+      this.#metrics?.lockFailures.inc({ source: 'stale_lease_db' });
       log.warn('stale lease_version rejected on failure; discarding');
       return;
     }
 
+    this.#metrics?.jobsFailed.inc({ queue: String(job.queue), type: String(job.type), error_code: errorCode });
+    this.#metrics?.jobDurationSeconds.observe({ queue: String(job.queue), type: String(job.type) }, durationMs / 1000);
+
     if (canRetry && backoff) {
+      this.#metrics?.jobsRetried.inc({ queue: String(job.queue), type: String(job.type) });
       try {
         await this.#queue.scheduleRetry({
           jobId: String(job.id),
@@ -616,6 +632,7 @@ export class Worker {
 
     await this.#safeAck(String(job.id), leaseToken);
     if (nextStatus === 'DEAD_LETTER') {
+      this.#metrics?.jobsDead.inc({ queue: String(job.queue), type: String(job.type) });
       try {
         await this.#queue.pushDlq(String(job.id));
       } catch (err) {
@@ -631,7 +648,10 @@ export class Worker {
    */
   async #safeAck(jobId, leaseToken) {
     try {
-      await this.#queue.ack({ jobId, workerId: this.#workerId, leaseToken });
+      const acked = await this.#queue.ack({ jobId, workerId: this.#workerId, leaseToken });
+      if (!acked) {
+        this.#metrics?.lockFailures.inc({ source: 'redis_token_mismatch' });
+      }
     } catch (err) {
       this.#logger.warn({ err, job_id: jobId }, 'failed to ack job in Redis');
     }

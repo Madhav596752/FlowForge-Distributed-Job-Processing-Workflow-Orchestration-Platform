@@ -197,7 +197,7 @@ describe('Priority queues, per-type concurrency limits & Redis token-bucket rate
 
     const rateLimiter = new TokenBucketRateLimiter(redis, {
       capacity: 3,
-      refillRatePerSec: 10, // 1 token every 100ms
+      refillRatePerSec: 2, // 1 token every 500ms (immune to CI CPU jitter during burst)
       keyPrefix: `${redisPrefix}:rl`,
     });
 
@@ -228,8 +228,8 @@ describe('Priority queues, per-type concurrency limits & Redis token-bucket rate
     const tenantBRes = await request(app).post('/jobs').set('x-api-key', tenantB.apiKey).send({ type: 'send_email' });
     expect(tenantBRes.status).toBe(202);
 
-    // Wait 150ms for >=1 token to refill -> Tenant A succeeds again
-    await new Promise((r) => setTimeout(r, 150));
+    // Wait 550ms for >=1 token to refill -> Tenant A succeeds again
+    await new Promise((r) => setTimeout(r, 550));
     const recovered = await request(app).post('/jobs').set('x-api-key', tenantA.apiKey).send({ type: 'send_email' });
     expect(recovered.status).toBe(202);
   });

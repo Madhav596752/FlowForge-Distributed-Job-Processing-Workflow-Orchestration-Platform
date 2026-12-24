@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { createMetrics, refreshClusterGauges } from '@flowforge/shared';
 import express from 'express';
 import helmet from 'helmet';
 import { pinoHttp } from 'pino-http';
@@ -15,8 +16,10 @@ import { createSchedulesRouter } from './schedules/router.js';
  * @typedef {Object} AppDependencies
  * @property {Logger} logger
  * @property {import('@flowforge/shared').DbPool} [db]
+ * @property {import('ioredis').Redis} [redis]
  * @property {import('@flowforge/shared').RedisQueue} [queue]
  * @property {import('@flowforge/shared').TokenBucketRateLimiter} [rateLimiter]
+ * @property {ReturnType<typeof createMetrics>} [metrics]
  * @property {string} [bodyLimit]
  * @property {() => Promise<ReadinessReport>} checkReadiness Injected so tests can simulate a dead dependency.
  * @property {() => boolean} isShuttingDown
@@ -31,6 +34,7 @@ const REQUEST_ID_PATTERN = /^[A-Za-z0-9._-]{1,128}$/;
  */
 export function createApp(deps) {
   const app = express();
+  const metrics = deps.metrics ?? createMetrics('api');
   app.disable('x-powered-by');
   app.use(helmet());
 
@@ -44,10 +48,18 @@ export function createApp(deps) {
         res.setHeader('x-request-id', id);
         return id;
       },
-      // Probes hit these every few seconds; logging them would drown real traffic.
-      autoLogging: { ignore: (req) => req.url === '/health' || req.url === '/ready' },
+      // Probes and /metrics scrape hit these every few seconds; logging them would drown real traffic.
+      autoLogging: { ignore: (req) => req.url === '/health' || req.url === '/ready' || req.url === '/metrics' },
     }),
   );
+  app.use((req, res, next) => {
+    res.on('finish', () => {
+      if (req.path === '/metrics') return;
+      const route = req.route?.path ? `${req.baseUrl}${req.route.path}` : req.path;
+      metrics.httpRequests.inc({ method: req.method, route, status_code: String(res.statusCode) });
+    });
+    next();
+  });
   app.use(express.json({ limit: deps.bodyLimit ?? '256kb' }));
 
   /**
@@ -68,8 +80,18 @@ export function createApp(deps) {
     res.status(report.ready ? 200 : 503).json(report);
   });
 
+  app.get('/metrics', async (_req, res, next) => {
+    try {
+      await refreshClusterGauges({ db: deps.db, redis: deps.redis, queue: deps.queue, metrics });
+      res.setHeader('Content-Type', metrics.register.contentType);
+      res.send(await metrics.register.metrics());
+    } catch (err) {
+      next(err);
+    }
+  });
+
   if (deps.db) {
-    app.use('/jobs', createJobsRouter({ db: deps.db, queue: deps.queue, rateLimiter: deps.rateLimiter }));
+    app.use('/jobs', createJobsRouter({ db: deps.db, queue: deps.queue, rateLimiter: deps.rateLimiter, metrics }));
     app.use('/dlq', createDlqRouter({ db: deps.db, queue: deps.queue, rateLimiter: deps.rateLimiter }));
     app.use('/schedules', createSchedulesRouter({ db: deps.db, rateLimiter: deps.rateLimiter }));
     app.use('/api-keys', createApiKeysRouter({ db: deps.db, rateLimiter: deps.rateLimiter }));

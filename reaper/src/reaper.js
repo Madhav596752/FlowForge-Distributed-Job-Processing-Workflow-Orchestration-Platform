@@ -27,6 +27,8 @@ export class Reaper {
   #loopPromise = null;
   /** @type {(() => void) | null} */
   #wakeSleep = null;
+  /** @type {ReturnType<import('@flowforge/shared').createMetrics> | null} */
+  #metrics;
 
   /**
    * @param {{
@@ -35,14 +37,16 @@ export class Reaper {
    *   logger: Logger,
    *   intervalMs?: number,
    *   batchSize?: number,
+   *   metrics?: ReturnType<import('@flowforge/shared').createMetrics> | null,
    * }} options
    */
-  constructor({ db, queue, logger, intervalMs = 5_000, batchSize = 100 }) {
+  constructor({ db, queue, logger, intervalMs = 5_000, batchSize = 100, metrics = null }) {
     this.#db = db;
     this.#queue = queue;
     this.#logger = logger.child({ component: 'reaper' });
     this.#intervalMs = intervalMs;
     this.#batchSize = batchSize;
+    this.#metrics = metrics;
   }
 
   /**
@@ -112,7 +116,7 @@ export class Reaper {
     /** @type {Array<{ id: string, queue: string, priority: 'high' | 'normal' | 'low', action: 'requeue' | 'dlq' }>} */
     const actions = await withTransaction(this.#db, async (client) => {
       const { rows } = await client.query(
-        `SELECT id, queue, priority, attempts, max_attempts, lease_version, locked_by
+        `SELECT id, queue, type, priority, attempts, max_attempts, lease_version, locked_by, correlation_id
          FROM jobs
          WHERE status = 'RUNNING' AND lease_expires_at < now()
          ORDER BY lease_expires_at ASC
@@ -123,7 +127,7 @@ export class Reaper {
 
       if (rows.length === 0) return [];
 
-      /** @type {Array<{ id: string, queue: string, priority: 'high' | 'normal' | 'low', action: 'requeue' | 'dlq' }>} */
+      /** @type {Array<{ id: string, queue: string, type: string, priority: 'high' | 'normal' | 'low', correlationId: string | null, action: 'requeue' | 'dlq' }>} */
       const planned = [];
 
       for (const job of rows) {
@@ -149,7 +153,14 @@ export class Reaper {
              WHERE id = $1 AND lease_version = $2`,
             [job.id, job.lease_version],
           );
-          planned.push({ id: job.id, queue: job.queue, priority: job.priority, action: 'requeue' });
+          planned.push({
+            id: job.id,
+            queue: job.queue,
+            type: job.type,
+            priority: job.priority,
+            correlationId: job.correlation_id ?? null,
+            action: 'requeue',
+          });
         } else {
           await client.query(
             `UPDATE jobs
@@ -161,7 +172,14 @@ export class Reaper {
              WHERE id = $1 AND lease_version = $2`,
             [job.id, job.lease_version],
           );
-          planned.push({ id: job.id, queue: job.queue, priority: job.priority, action: 'dlq' });
+          planned.push({
+            id: job.id,
+            queue: job.queue,
+            type: job.type,
+            priority: job.priority,
+            correlationId: job.correlation_id ?? null,
+            action: 'dlq',
+          });
         }
       }
 
@@ -171,12 +189,17 @@ export class Reaper {
     let reclaimed = 0;
     let deadLettered = 0;
     for (const item of actions) {
+      this.#metrics?.lockFailures.inc({ source: 'lease_expired' });
       await this.#queue.reclaimLease(item.id);
       if (item.action === 'requeue') {
         await this.#queue.enqueue({ jobId: item.id, queue: item.queue, priority: item.priority });
+        this.#metrics?.jobsRetried.inc({ queue: item.queue, type: item.type });
+        this.#logger.warn({ job_id: item.id, correlation_id: item.correlationId }, 'reclaimed expired lease');
         reclaimed += 1;
       } else {
         await this.#queue.pushDlq(item.id);
+        this.#metrics?.jobsDead.inc({ queue: item.queue, type: item.type });
+        this.#logger.warn({ job_id: item.id, correlation_id: item.correlationId }, 'dead-lettered expired lease');
         deadLettered += 1;
       }
     }

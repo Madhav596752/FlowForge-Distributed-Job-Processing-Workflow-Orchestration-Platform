@@ -23,7 +23,7 @@ function escapeLike(term) {
  *   idempotencyKey?: string,
  * }} params
  */
-export async function createJob(db, { tenantId, input, idempotencyKey }) {
+export async function createJob(db, { tenantId, input, idempotencyKey, correlationId }) {
   return withTransaction(db, async (client) => {
     // If idempotencyKey was already used, return existing job without counting against quota.
     if (idempotencyKey) {
@@ -71,19 +71,20 @@ export async function createJob(db, { tenantId, input, idempotencyKey }) {
       input.timeout_ms,
       input.run_at ?? null,
       idempotencyKey ?? null,
+      correlationId ?? null,
     ];
 
     const insertSql = idempotencyKey
       ? `INSERT INTO jobs (
-           tenant_id, queue, type, payload, priority, max_attempts, timeout_ms, run_at, idempotency_key
+           tenant_id, queue, type, payload, priority, max_attempts, timeout_ms, run_at, idempotency_key, correlation_id
          )
-         VALUES ($1, $2, $3, $4::jsonb, $5, $6, $7, COALESCE($8::timestamptz, now()), $9)
+         VALUES ($1, $2, $3, $4::jsonb, $5, $6, $7, COALESCE($8::timestamptz, now()), $9, $10)
          ON CONFLICT (tenant_id, idempotency_key) WHERE idempotency_key IS NOT NULL DO NOTHING
          RETURNING *`
       : `INSERT INTO jobs (
-           tenant_id, queue, type, payload, priority, max_attempts, timeout_ms, run_at, idempotency_key
+           tenant_id, queue, type, payload, priority, max_attempts, timeout_ms, run_at, idempotency_key, correlation_id
          )
-         VALUES ($1, $2, $3, $4::jsonb, $5, $6, $7, COALESCE($8::timestamptz, now()), $9)
+         VALUES ($1, $2, $3, $4::jsonb, $5, $6, $7, COALESCE($8::timestamptz, now()), $9, $10)
          RETURNING *`;
 
     const inserted = await client.query(insertSql, values);
