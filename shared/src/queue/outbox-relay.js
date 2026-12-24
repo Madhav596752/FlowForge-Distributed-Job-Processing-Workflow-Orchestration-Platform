@@ -33,7 +33,7 @@ export class OutboxRelay {
    *   pollIntervalMs?: number,
    * }} options
    */
-  constructor({ db, queue, logger, batchSize = 50, pollIntervalMs = 200 }) {
+  constructor({ db, queue, logger, batchSize = 200, pollIntervalMs = 200 }) {
     this.#db = db;
     this.#queue = queue;
     this.#logger = logger.child({ component: 'outbox-relay' });
@@ -43,6 +43,7 @@ export class OutboxRelay {
 
   /**
    * Run one relay tick: promote due delayed jobs and publish pending outbox events.
+   * Batches Redis enqueues via Promise.all and Postgres updates via ANY($1) array queries.
    * @returns {Promise<{ relayed: number, promoted: number }>}
    */
   async tick() {
@@ -62,40 +63,42 @@ export class OutboxRelay {
 
       if (rows.length === 0) return 0;
 
-      let count = 0;
-      for (const row of rows) {
-        if (row.status === 'PENDING' || row.status === 'QUEUED' || row.status === 'RETRY_WAIT') {
-          await this.#queue.enqueue({
-            jobId: row.job_id,
-            queue: row.queue,
-            priority: row.priority,
-            runAt: row.run_at,
-          });
-          this.#logger.debug(
-            { job_id: row.job_id, correlation_id: row.correlation_id, event_type: row.event_type, queue: row.queue },
-            'outbox relayed job to Redis',
-          );
-        }
+      const enqueueTargets = rows.filter(
+        (row) => row.status === 'PENDING' || row.status === 'QUEUED' || row.status === 'RETRY_WAIT',
+      );
 
-        await client.query(
-          `UPDATE outbox_events
-           SET published_at = now(),
-               publish_attempts = publish_attempts + 1,
-               last_error = NULL
-           WHERE id = $1`,
-          [row.outbox_id],
+      if (enqueueTargets.length > 0) {
+        await Promise.all(
+          enqueueTargets.map((row) =>
+            this.#queue.enqueue({
+              jobId: row.job_id,
+              queue: row.queue,
+              priority: row.priority,
+              runAt: row.run_at,
+            }),
+          ),
         );
-
-        if (row.status === 'PENDING') {
-          await client.query(
-            `UPDATE jobs SET status = 'QUEUED' WHERE id = $1 AND status = 'PENDING'`,
-            [row.job_id],
-          );
-        }
-
-        count += 1;
       }
-      return count;
+
+      const outboxIds = rows.map((row) => row.outbox_id);
+      await client.query(
+        `UPDATE outbox_events
+         SET published_at = now(),
+             publish_attempts = publish_attempts + 1,
+             last_error = NULL
+         WHERE id = ANY($1::bigint[])`,
+        [outboxIds],
+      );
+
+      const pendingJobIds = rows.filter((row) => row.status === 'PENDING').map((row) => row.job_id);
+      if (pendingJobIds.length > 0) {
+        await client.query(
+          `UPDATE jobs SET status = 'QUEUED' WHERE id = ANY($1::uuid[]) AND status = 'PENDING'`,
+          [pendingJobIds],
+        );
+      }
+
+      return rows.length;
     });
 
     if (relayed > 0 || promoted > 0) {
