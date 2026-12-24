@@ -5,6 +5,7 @@ import {
   CalendarClock,
   Check,
   ChevronDown,
+  Cpu,
   KeyRound,
   Layers,
   Menu,
@@ -27,6 +28,7 @@ const NAV_ITEMS = [
   { to: '/jobs', label: 'Jobs', icon: Layers },
   { to: '/schedules', label: 'Schedules', icon: CalendarClock },
   { to: '/dlq', label: 'Dead Letter', icon: AlertOctagon },
+  { to: '/workers', label: 'Workers', icon: Cpu },
   { to: '/settings', label: 'API Keys & Audit', icon: KeyRound },
 ];
 

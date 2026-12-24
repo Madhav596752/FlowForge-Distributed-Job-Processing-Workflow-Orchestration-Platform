@@ -1,5 +1,7 @@
 import { useQuery } from '@tanstack/react-query';
-import { Activity, KeyRound, Radio } from 'lucide-react';
+import { Activity, KeyRound, Plus, Radio } from 'lucide-react';
+import { useState } from 'react';
+import { Link } from 'react-router-dom';
 import {
   Bar,
   BarChart,
@@ -15,8 +17,11 @@ import {
 } from 'recharts';
 import { EmptyState } from '../components/EmptyState.jsx';
 import { ErrorState } from '../components/ErrorState.jsx';
+import { LoadGeneratorPanel } from '../components/LoadGeneratorPanel.jsx';
 import { Skeleton, StatCardSkeleton } from '../components/Skeleton.jsx';
 import { StatusBadge } from '../components/StatusBadge.jsx';
+import { SubmitJobDialog } from '../components/SubmitJobDialog.jsx';
+import { Button } from '../components/ui/button.jsx';
 import { Card, CardContent, CardHeader } from '../components/ui/card.jsx';
 import { useTenant } from '../context/TenantContext.jsx';
 import { useJobEvents } from '../hooks/useJobEvents.js';
@@ -45,6 +50,7 @@ function formatShortTime(iso) {
 export function OverviewPage() {
   const { activeProfile } = useTenant();
   const hasKey = Boolean(activeProfile.apiKey);
+  const [submitOpen, setSubmitOpen] = useState(false);
 
   const { streamStatus } = useJobEvents({
     apiKey: activeProfile.apiKey,
@@ -101,20 +107,28 @@ export function OverviewPage() {
             Live queue telemetry streamed over Server-Sent Events (`/events`).
           </p>
         </div>
-        <div className="inline-flex items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1 text-[11px] font-medium">
-          <Radio
-            className={cn(
-              'h-3 w-3',
-              streamStatus === 'connected'
-                ? 'text-emerald-500 animate-pulse'
-                : streamStatus === 'connecting'
-                  ? 'text-amber-500'
-                  : 'text-zinc-500',
-            )}
-          />
-          <span className="font-mono">SSE: {streamStatus}</span>
+        <div className="flex items-center gap-2">
+          <div className="inline-flex items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1 text-[11px] font-medium">
+            <Radio
+              className={cn(
+                'h-3 w-3',
+                streamStatus === 'connected'
+                  ? 'text-emerald-500 animate-pulse'
+                  : streamStatus === 'connecting'
+                    ? 'text-amber-500'
+                    : 'text-zinc-500',
+              )}
+            />
+            <span className="font-mono">SSE: {streamStatus}</span>
+          </div>
+          <Button variant="primary" size="sm" onClick={() => setSubmitOpen(true)}>
+            <Plus className="h-3.5 w-3.5" />
+            Submit Test Job
+          </Button>
         </div>
       </div>
+
+      <SubmitJobDialog open={submitOpen} onClose={() => setSubmitOpen(false)} />
 
       {/* 4 Live KPI Stat Cards */}
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
@@ -235,8 +249,9 @@ export function OverviewPage() {
         ) : (
           <div className="divide-y divide-[var(--border-subtle)]">
             {activity.map((item) => (
-              <div
+              <Link
                 key={`${item.id}-${item.updated_at}`}
+                to={`/jobs/${item.id}`}
                 className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 text-xs hover:bg-[var(--bg-muted)]/40"
               >
                 <div className="flex items-center gap-3 min-w-0">
@@ -253,11 +268,13 @@ export function OverviewPage() {
                   </span>
                   <span>{formatShortTime(item.updated_at)}</span>
                 </div>
-              </div>
+              </Link>
             ))}
           </div>
         )}
       </Card>
+
+      <LoadGeneratorPanel />
     </div>
   );
 }

@@ -10,10 +10,12 @@ import {
   XCircle,
 } from 'lucide-react';
 import { useEffect, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { EmptyState } from '../components/EmptyState.jsx';
 import { ErrorState } from '../components/ErrorState.jsx';
 import { TableSkeleton } from '../components/Skeleton.jsx';
 import { StatusBadge } from '../components/StatusBadge.jsx';
+import { SubmitJobDialog } from '../components/SubmitJobDialog.jsx';
 import { Button } from '../components/ui/button.jsx';
 import { Card } from '../components/ui/card.jsx';
 import { Input } from '../components/ui/input.jsx';
@@ -52,9 +54,6 @@ export function JobsPage() {
 
   // Quick submit job drawer
   const [showSubmit, setShowSubmit] = useState(false);
-  const [newType, setNewType] = useState('send_email');
-  const [newQueue, setNewQueue] = useState('emails');
-  const [newPriority, setNewPriority] = useState('normal');
 
   useEffect(() => {
     const t = setTimeout(() => setDebouncedSearch(searchInput.trim()), 250);
@@ -93,25 +92,6 @@ export function JobsPage() {
       }),
     onSuccess: () => {
       setSelectedIds([]);
-      void queryClient.invalidateQueries({ queryKey: ['jobs-list'] });
-      void queryClient.invalidateQueries({ queryKey: ['overview-stats'] });
-    },
-  });
-
-  const createMutation = useMutation({
-    mutationFn: () =>
-      apiFetch('/jobs', {
-        method: 'POST',
-        apiKey: activeProfile.apiKey,
-        body: {
-          type: newType,
-          queue: newQueue || 'default',
-          priority: newPriority,
-          payload: { source: 'dashboard', durationMs: 250 },
-        },
-      }),
-    onSuccess: () => {
-      setShowSubmit(false);
       void queryClient.invalidateQueries({ queryKey: ['jobs-list'] });
       void queryClient.invalidateQueries({ queryKey: ['overview-stats'] });
     },
@@ -167,52 +147,7 @@ export function JobsPage() {
         </Button>
       </div>
 
-      {/* Quick Submit Job Bar */}
-      {showSubmit && (
-        <Card className="p-3.5">
-          <div className="flex flex-wrap items-end gap-3">
-            <div className="space-y-1">
-              <label className="text-[11px] font-medium text-[var(--text-secondary)]">Job Type</label>
-              <select
-                value={newType}
-                onChange={(e) => setNewType(e.target.value)}
-                className="h-8 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 text-xs"
-              >
-                <option value="send_email">send_email</option>
-                <option value="generate_report">generate_report</option>
-                <option value="resize_image">resize_image</option>
-              </select>
-            </div>
-            <div className="space-y-1">
-              <label className="text-[11px] font-medium text-[var(--text-secondary)]">Queue</label>
-              <Input value={newQueue} onChange={(e) => setNewQueue(e.target.value)} className="w-36" />
-            </div>
-            <div className="space-y-1">
-              <label className="text-[11px] font-medium text-[var(--text-secondary)]">Priority</label>
-              <select
-                value={newPriority}
-                onChange={(e) => setNewPriority(e.target.value)}
-                className="h-8 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 text-xs"
-              >
-                <option value="high">high</option>
-                <option value="normal">normal</option>
-                <option value="low">low</option>
-              </select>
-            </div>
-            <Button
-              variant="primary"
-              size="sm"
-              disabled={createMutation.isPending}
-              onClick={() => createMutation.mutate()}
-            >
-              {createMutation.isPending ? 'Submitting…' : 'Enqueue Job'}
-            </Button>
-          </div>
-          {createMutation.isError && (
-            <p className="mt-2 text-xs text-rose-500">{createMutation.error.message}</p>
-          )}
-        </Card>
-      )}
+      <SubmitJobDialog open={showSubmit} onClose={() => setShowSubmit(false)} />
 
       {/* Status Tabs */}
       <div className="flex flex-wrap items-center gap-1 border-b border-[var(--border-subtle)] pb-2">
@@ -347,7 +282,9 @@ export function JobsPage() {
                       />
                     </td>
                     <td className="px-3 py-2.5">
-                      <div className="font-mono font-medium">{job.type}</div>
+                      <Link to={`/jobs/${job.id}`} className="font-mono font-medium hover:underline">
+                        {job.type}
+                      </Link>
                       <div className="font-mono text-[10px] text-[var(--text-secondary)]">{job.id.slice(0, 12)}…</div>
                     </td>
                     <td className="px-3 py-2.5 font-mono text-[var(--text-secondary)]">{job.queue}</td>
