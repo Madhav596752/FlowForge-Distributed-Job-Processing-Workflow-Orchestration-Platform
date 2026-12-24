@@ -2,10 +2,11 @@ import { Router } from 'express';
 import { NotFoundError } from '../errors.js';
 import { requireApiKey } from '../middleware/auth.js';
 import { parseWithSchema } from '../middleware/validate.js';
-import { bulkUpdateJobs, cancelJob, createJob, getJobById, listJobs, requeueDeadJob } from './repository.js';
+import { bulkUpdateJobs, cancelJob, createDemoLoad, createJob, getJobById, listJobs, requeueDeadJob } from './repository.js';
 import {
   bulkJobsBodySchema,
   createJobBodySchema,
+  demoLoadBodySchema,
   idempotencyKeySchema,
   jobIdParamSchema,
   listJobsQuerySchema,
@@ -18,6 +19,22 @@ import {
  */
 export function createJobsRouter({ db, queue, rateLimiter, metrics }) {
   const router = Router();
+
+  router.post('/demo-load', requireApiKey(db, 'jobs:write', rateLimiter), async (req, res) => {
+    const { count, failure_rate } = parseWithSchema(demoLoadBodySchema, req.body ?? {}, 'Invalid demo-load payload');
+    const correlationId = typeof req.id === 'string' ? req.id : undefined;
+    const result = await createDemoLoad(db, {
+      tenantId: req.auth.tenantId,
+      count,
+      failureRate: failure_rate,
+      correlationId,
+    });
+    if (metrics) {
+      metrics.jobsEnqueued.inc({ queue: 'demo', priority: 'mixed' }, result.created);
+    }
+    req.log.info({ tenant_id: req.auth.tenantId, created: result.created }, 'demo load enqueued');
+    res.status(202).json(result);
+  });
 
   router.post('/bulk', requireApiKey(db, 'jobs:write', rateLimiter), async (req, res) => {
     const { action, ids } = parseWithSchema(bulkJobsBodySchema, req.body, 'Invalid bulk job payload');

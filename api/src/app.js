@@ -6,7 +6,7 @@ import { pinoHttp } from 'pino-http';
 import { AppError } from './errors.js';
 import { createDlqRouter } from './jobs/dlq-router.js';
 import { createJobsRouter } from './jobs/router.js';
-import { createEventsRouter, createStatsRouter } from './jobs/stats-router.js';
+import { createEventsRouter, createStatsRouter, createWorkersRouter } from './jobs/stats-router.js';
 import { createApiKeysRouter, createAuditLogsRouter } from './keys/router.js';
 import { createSchedulesRouter } from './schedules/router.js';
 
@@ -98,6 +98,7 @@ export function createApp(deps) {
     app.use('/api-keys', createApiKeysRouter({ db: deps.db, rateLimiter: deps.rateLimiter }));
     app.use('/audit-logs', createAuditLogsRouter({ db: deps.db, rateLimiter: deps.rateLimiter }));
     app.use('/stats', createStatsRouter({ db: deps.db, redis: deps.redis, queue: deps.queue, rateLimiter: deps.rateLimiter }));
+    app.use('/workers', createWorkersRouter({ db: deps.db, redis: deps.redis, queue: deps.queue, rateLimiter: deps.rateLimiter }));
     app.use('/events', createEventsRouter({ db: deps.db, redis: deps.redis, queue: deps.queue }));
   }
 

@@ -351,3 +351,61 @@ export async function bulkUpdateJobs(db, { tenantId, action, ids }) {
     };
   });
 }
+
+/**
+ * Bulk-insert sample demo jobs + outbox events in one fast transaction.
+ * Respects `tenants.max_queued_jobs` quota.
+ * @param {DbPool} db
+ * @param {{ tenantId: string, count: number, failureRate: number, correlationId?: string }} params
+ */
+export async function createDemoLoad(db, { tenantId, count, failureRate, correlationId }) {
+  return withTransaction(db, async (client) => {
+    const { rows: quotaRows } = await client.query(
+      `SELECT t.max_queued_jobs,
+              (SELECT count(*)::int FROM jobs WHERE tenant_id = $1 AND status IN ('PENDING', 'QUEUED', 'RUNNING', 'RETRY_WAIT')) AS active_count
+       FROM tenants t
+       WHERE t.id = $1`,
+      [tenantId],
+    );
+    const quota = quotaRows[0];
+    if (quota && quota.active_count + count > quota.max_queued_jobs) {
+      throw new AppError(
+        429,
+        'TENANT_QUOTA_EXCEEDED',
+        `Demo load (${count}) would exceed tenant active job quota (${quota.active_count}/${quota.max_queued_jobs})`,
+      );
+    }
+
+    const types = ['send_email', 'generate_report', 'resize_image'];
+    const queues = ['emails', 'reports', 'images'];
+    const priorities = ['high', 'normal', 'normal', 'low'];
+
+    /** @type {string[]} */
+    const ids = [];
+    for (let i = 0; i < count; i += 1) {
+      const idx = i % types.length;
+      const prio = priorities[i % priorities.length];
+      const payload = {
+        demo: true,
+        batchIndex: i + 1,
+        durationMs: 60 + (i % 5) * 40,
+        failureRate,
+      };
+      const { rows } = await client.query(
+        `INSERT INTO jobs (tenant_id, queue, type, payload, priority, max_attempts, correlation_id)
+         VALUES ($1, $2, $3, $4::jsonb, $5, 3, $6)
+         RETURNING id`,
+        [tenantId, queues[idx], types[idx], JSON.stringify(payload), prio, correlationId ?? null],
+      );
+      ids.push(rows[0].id);
+    }
+
+    await client.query(
+      `INSERT INTO outbox_events (job_id, event_type)
+       SELECT unnest($1::uuid[]), 'JOB_ENQUEUE'`,
+      [ids],
+    );
+
+    return { created: ids.length };
+  });
+}

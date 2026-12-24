@@ -170,3 +170,61 @@ export function createEventsRouter({ db, redis, queue }) {
 
   return router;
 }
+
+
+/**
+ * Create `/workers` router (`GET /workers`) combining live Redis heartbeats with current running jobs.
+ * @param {{
+ *   db: import('@flowforge/shared').DbPool,
+ *   redis?: import('ioredis').Redis | null,
+ *   queue?: import('@flowforge/shared').RedisQueue | null,
+ *   rateLimiter?: import('@flowforge/shared').TokenBucketRateLimiter,
+ * }} deps
+ */
+export function createWorkersRouter({ db, redis, queue, rateLimiter }) {
+  const router = Router();
+
+  router.get('/', requireApiKey(db, 'jobs:read', rateLimiter), async (req, res) => {
+    const tenantId = req.auth.tenantId;
+    const runningRes = await db.query(
+      `SELECT id, type, queue, locked_by, started_at, lease_expires_at
+       FROM jobs
+       WHERE tenant_id = $1 AND status = 'RUNNING'
+       ORDER BY started_at DESC`,
+      [tenantId],
+    );
+
+    /** @type {Map<string, Array<Record<string, unknown>>>} */
+    const jobsByWorker = new Map();
+    for (const j of runningRes.rows) {
+      if (!j.locked_by) continue;
+      const list = jobsByWorker.get(j.locked_by) ?? [];
+      list.push(j);
+      jobsByWorker.set(j.locked_by, list);
+    }
+
+    /** @type {Array<Record<string, unknown>>} */
+    const workers = [];
+    if (redis) {
+      const activeKey = queue ? queue.activeWorkersKey : 'ff:workers:active';
+      const workerIds = await redis.zrange(activeKey, 0, -1);
+      for (const workerId of workerIds) {
+        const hbKey = queue ? queue.workerHbKey(workerId) : `ff:worker:hb:${workerId}`;
+        const raw = await redis.get(hbKey);
+        const hb = raw ? JSON.parse(raw) : null;
+        workers.push({
+          workerId,
+          alive: Boolean(hb),
+          activeJobs: hb?.activeJobs ?? 0,
+          concurrency: hb?.concurrency ?? 0,
+          updatedAt: hb?.updatedAt ?? null,
+          currentJobs: jobsByWorker.get(workerId) ?? [],
+        });
+      }
+    }
+
+    res.json({ workers });
+  });
+
+  return router;
+}

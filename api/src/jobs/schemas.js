@@ -42,6 +42,11 @@ export const bulkJobsBodySchema = z.object({
   ids: z.array(z.uuid()).min(1).max(100),
 });
 
+export const demoLoadBodySchema = z.object({
+  count: z.coerce.number().int().min(1).max(1000).default(100),
+  failure_rate: z.coerce.number().min(0).max(1).default(0.05),
+});
+
 const cursorPayloadSchema = z.object({
   created_at: z.iso.datetime({ offset: true }),
   id: z.uuid(),

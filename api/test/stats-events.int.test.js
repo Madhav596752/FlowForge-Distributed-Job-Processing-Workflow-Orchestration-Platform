@@ -126,4 +126,28 @@ describe('Overview stats, SSE /events, sorting & bulk actions', () => {
       await new Promise((resolve) => server.close(resolve));
     }
   });
+
+  it('returns /workers with live Redis heartbeats, /schedules/preview, and /jobs/demo-load', async () => {
+    const q = new RedisQueue(redis, { keyPrefix: redisPrefix });
+    await q.heartbeatWorker({ workerId: 'w-live-1', activeJobs: 1, concurrency: 10 });
+
+    const workersRes = await request(app).get('/workers').set('x-api-key', apiKey);
+    expect(workersRes.status).toBe(200);
+    expect(workersRes.body.workers.some((w) => w.workerId === 'w-live-1' && w.alive === true)).toBe(true);
+
+    const preview = await request(app)
+      .post('/schedules/preview')
+      .set('x-api-key', apiKey)
+      .send({ cron_expr: '0 9 * * 1', timezone: 'Asia/Kolkata' });
+    expect(preview.status).toBe(200);
+    expect(preview.body.description).toBe('Every Monday at 09:00');
+    expect(preview.body.next_runs).toHaveLength(5);
+
+    const loadRes = await request(app)
+      .post('/jobs/demo-load')
+      .set('x-api-key', apiKey)
+      .send({ count: 25, failure_rate: 0.1 });
+    expect(loadRes.status).toBe(202);
+    expect(loadRes.body.created).toBe(25);
+  });
 });

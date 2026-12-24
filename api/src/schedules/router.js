@@ -1,5 +1,7 @@
+import { describeCron, getNextCronRuns } from '@flowforge/shared';
 import { Router } from 'express';
-import { NotFoundError } from '../errors.js';
+import { z } from 'zod';
+import { NotFoundError, ValidationError } from '../errors.js';
 import { requireApiKey } from '../middleware/auth.js';
 import { parseWithSchema } from '../middleware/validate.js';
 import {
@@ -23,8 +25,27 @@ import {
  * @param {{ db: import('@flowforge/shared').DbPool }} deps
  * @returns {import('express').Router}
  */
+const previewScheduleSchema = z.object({
+  cron_expr: z.string().trim().min(1).max(128),
+  timezone: z.string().trim().min(1).max(64).default('UTC'),
+});
+
 export function createSchedulesRouter({ db, rateLimiter }) {
   const router = Router();
+
+  router.post('/preview', requireApiKey(db, 'jobs:read', rateLimiter), (req, res) => {
+    const { cron_expr, timezone } = parseWithSchema(previewScheduleSchema, req.body, 'Invalid cron preview payload');
+    try {
+      const nextRuns = getNextCronRuns({ cronExpr: cron_expr, timezone, count: 5 });
+      res.json({
+        description: describeCron(cron_expr),
+        timezone,
+        next_runs: nextRuns.map((d) => d.toISOString()),
+      });
+    } catch (err) {
+      throw new ValidationError(`Invalid cron_expr or timezone: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  });
 
   router.post('/', requireApiKey(db, 'jobs:write', rateLimiter), async (req, res) => {
     const input = parseWithSchema(createScheduleBodySchema, req.body, 'Invalid schedule payload');
