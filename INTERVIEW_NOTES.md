@@ -214,3 +214,30 @@ It's a **lease + heartbeat** contract:
 - If a worker dies (`SIGKILL` / OOM), heartbeats stop, the lease expires, and the **Reaper** scans `jobs_running_lease_idx` (`WHERE status = 'RUNNING' AND lease_expires_at < now() FOR UPDATE SKIP LOCKED`), marks the attempt `LEASE_EXPIRED`, clears the Redis lease, and re-queues the job (or moves it to `DEAD_LETTER` if `attempts >= max_attempts`).
 
 **Follow-up soundbite:** *"Short leases give fast crash recovery; periodic heartbeats let healthy long-running jobs outlive the lease TTL safely."*
+
+
+---
+
+## Phase 6: Distributed Cron Scheduler, Misfire Policies & `/schedules` API
+
+### Q15: How do you run 2+ cron scheduler replicas in production without ever firing the same schedule twice, and without relying on a single-point-of-failure leader lock?
+
+**Strong Answer:**  
+FlowForge uses **two layers of defense** in PostgreSQL:
+1. **`SELECT ... FOR UPDATE SKIP LOCKED` (`schedules_due_idx`):** Each scheduler replica claims up to `batchSize` due schedules (`enabled = true AND next_run_at <= now()`). Postgres hands completely disjoint rows to each replica — zero lock contention and zero wasted work.
+2. **Idempotent Occurrence Constraint (`jobs_schedule_occurrence_key`):** Every triggered job is inserted with `(schedule_id, scheduled_for)` backed by a partial `UNIQUE` index (`ON CONFLICT (schedule_id, scheduled_for) WHERE schedule_id IS NOT NULL DO NOTHING`), and `outbox_events` is only inserted if `rowCount === 1`.
+
+Even if a bug or split-brain ever caused two schedulers to see the same schedule, the database makes duplicate cron jobs mathematically impossible.
+
+**Follow-up soundbite:** *"Active-active `SKIP LOCKED` distributes work without a leader SPOF, and the unique `(schedule_id, scheduled_for)` constraint guarantees at-most-once job creation per cron tick."*
+
+---
+
+### Q16: Your scheduler was down for 3 hours, and an hourly cron schedule missed 3 runs. What happens when it boots back up?
+
+**Strong Answer:**  
+If you naively fire every missed tick in a loop, a 3-hour outage on a every-minute cron triggers a **180-job stampede** on startup. Instead, FlowForge supports a configurable **`misfire_policy`** per schedule (`planScheduleTick` in `shared/src/queue/cron.js`):
+- **`skip`:** Ignores all missed occurrences and jumps `next_run_at` straight to the next future slot (`> now`) without creating a job — ideal for periodic cache refreshes or metrics snapshots.
+- **`run_once`:** Fires **exactly one** catch-up job immediately and advances `next_run_at` to the next future slot (`> now`) — ideal for daily billing summaries or reports where you still want the latest run after downtime without a stampede.
+
+**Follow-up soundbite:** *"Always bound downtime catch-up with an explicit misfire policy (`skip` vs `run_once`) so recovering from an outage doesn't cause a second outage."*

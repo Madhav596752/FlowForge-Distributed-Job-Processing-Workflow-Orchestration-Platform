@@ -63,3 +63,12 @@
 - **Concept:** Extending leases via periodic heartbeats (`RENEW_LEASE_LUA` + Postgres `lease_expires_at`), recovering crashed (`SIGKILL`) workers via the `Reaper` (`jobs_running_lease_idx` + `FOR UPDATE SKIP LOCKED` -> `LEASE_EXPIRED` attempt -> re-queue or `DEAD_LETTER`), and proving zero job loss with a 3-worker, 100-job `SIGKILL` chaos script.
 - **Bug Risk:** Shared Redis `ff:*` keyspace causing parallel integration tests to delete each other's keys (fixed via per-instance `keyPrefix` isolation in `RedisQueue`), and forgetting to clear `ff:dedupe:{jobId}` when the Reaper reclaims an expired job.
 - **Trade-off:** Accepting **at-least-once** delivery (a `SIGKILL` right after a side effect but before DB commit will re-run the job) instead of pretending "exactly-once" is possible, requiring handlers to be **idempotent**.
+
+
+---
+
+## Phase 6 — Distributed Cron Scheduler, Misfire Policies & `/schedules` API
+
+- **Concept:** Building timezone-aware cron evaluation (`cron-parser` in UTC + IANA timezones), active-active multi-scheduler safety (`FOR UPDATE SKIP LOCKED` + `jobs_schedule_occurrence_key`), downtime misfire policies (`skip` vs `run_once`), delayed ZSET promotion, and `/schedules` CRUD + `pause`/`resume`/`run-now` endpoints.
+- **Bug Risk:** Mixing host `Date.now()` with Redis `TIME` in delayed promotion checks, and naive downtime catch-up loops firing 100s of missed cron jobs simultaneously on restart.
+- **Trade-off:** Using Postgres `FOR UPDATE SKIP LOCKED` across active-active schedulers instead of a Redis leader-election lock — avoids split-brain leader edge cases and keeps schedule state + job creation + outbox insertion in one atomic Postgres transaction.
