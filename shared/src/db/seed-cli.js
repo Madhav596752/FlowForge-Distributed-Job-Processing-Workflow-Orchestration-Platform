@@ -1,52 +1,66 @@
-import { createHash, randomBytes } from 'node:crypto';
 import pg from 'pg';
 import { baseEnvSchema, ConfigError, loadConfig } from '../config.js';
+import { ensureDefaultTenant, mintDevApiKey, revokeDevApiKey } from './dev-keys.js';
 
 const seedEnvSchema = baseEnvSchema.pick({ NODE_ENV: true, DATABASE_URL: true });
 
 /**
- * Idempotently seeds a `default` tenant and (if none exists) a dev API key.
- * Usage: `npm run seed`
+ * Usage:
+ *   npm run seed                        Ensure `default` tenant & mint initial key if none active
+ *   npm run seed:key                    Mint a NEW API key for `default` tenant (prints raw key once)
+ *   npm run seed:revoke -- <prefix>     Revoke an existing key by prefix (preserves DB row + audit log)
  */
 async function main() {
+  const args = process.argv.slice(2);
+  const isNew = args.includes('--new');
+  const revokeIdx = args.indexOf('--revoke');
+  const revokePrefix = revokeIdx !== -1 ? args[revokeIdx + 1] : undefined;
+  const nameIdx = args.indexOf('--name');
+  const keyName = nameIdx !== -1 && args[nameIdx + 1] ? args[nameIdx + 1] : 'Local Dev Key';
+
+  if (revokeIdx !== -1 && (!revokePrefix || revokePrefix.startsWith('--'))) {
+    process.stderr.write('Usage: npm run seed:revoke -- <key_prefix>\n');
+    process.exit(2);
+  }
+
   const config = loadConfig(seedEnvSchema);
   const client = new pg.Client({ connectionString: config.DATABASE_URL, application_name: 'flowforge-seed' });
   await client.connect();
 
   try {
-    const { rows: tenantRows } = await client.query(
-      `INSERT INTO tenants (slug, name)
-       VALUES ('default', 'Default Tenant')
-       ON CONFLICT (slug) DO UPDATE SET name = EXCLUDED.name
-       RETURNING id, slug`,
-    );
-    const tenant = tenantRows[0];
+    const tenant = await ensureDefaultTenant(client);
 
-    const { rows: existingKeys } = await client.query(
-      'SELECT key_prefix FROM api_keys WHERE tenant_id = $1 AND revoked_at IS NULL LIMIT 1',
-      [tenant.id],
-    );
-
-    if (existingKeys.length > 0) {
-      process.stdout.write(
-        `Tenant "${tenant.slug}" (${tenant.id}) already has active API key prefix "${existingKeys[0].key_prefix}".\n`,
-      );
+    if (revokePrefix) {
+      const { revoked, record } = await revokeDevApiKey(client, { tenantId: tenant.id, keyPrefix: revokePrefix });
+      if (!revoked) {
+        process.stderr.write(`No active API key found with prefix "${revokePrefix}" for tenant "${tenant.slug}".\n`);
+        process.exit(1);
+      }
+      process.stdout.write(`Revoked API key "${record.key_prefix}" (${record.name}) at ${record.revoked_at.toISOString()}\n`);
       return;
     }
 
-    const prefix = randomBytes(6).toString('hex'); // 12 lowercase hex chars
-    const secret = randomBytes(24).toString('base64url');
-    const rawKey = `ff_${prefix}_${secret}`;
-    const keyHash = createHash('sha256').update(rawKey, 'utf8').digest();
+    if (!isNew) {
+      const { rows: existingKeys } = await client.query(
+        'SELECT key_prefix FROM api_keys WHERE tenant_id = $1 AND revoked_at IS NULL ORDER BY created_at DESC LIMIT 1',
+        [tenant.id],
+      );
+      if (existingKeys.length > 0) {
+        process.stdout.write(
+          `Tenant "${tenant.slug}" (${tenant.id}) already has active API key prefix "${existingKeys[0].key_prefix}".\n` +
+            `Existing raw keys cannot be recovered because only their SHA-256 hash is stored.\n` +
+            `To generate a new key:    npm run seed:key\n` +
+            `To revoke an old prefix:  npm run seed:revoke -- ${existingKeys[0].key_prefix}\n`,
+        );
+        return;
+      }
+    }
 
-    await client.query(
-      `INSERT INTO api_keys (tenant_id, name, key_prefix, key_hash, scopes)
-       VALUES ($1, 'Local Dev Key', $2, $3, ARRAY['jobs:read', 'jobs:write', 'keys:manage'])`,
-      [tenant.id, prefix, keyHash],
-    );
-
-    process.stdout.write(`Seeded tenant "${tenant.slug}" (${tenant.id})\n`);
-    process.stdout.write(`Dev API key (save this, shown once): ${rawKey}\n`);
+    const minted = await mintDevApiKey(client, { tenantId: tenant.id, name: keyName });
+    process.stdout.write(`Tenant: "${tenant.slug}" (${tenant.id})\n`);
+    process.stdout.write(`Key prefix: ${minted.keyPrefix}\n`);
+    process.stdout.write(`Scopes: ${minted.scopes.join(', ')}\n`);
+    process.stdout.write(`Raw API key (save this, shown once): ${minted.rawKey}\n`);
   } finally {
     await client.end();
   }

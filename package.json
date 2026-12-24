@@ -27,6 +27,8 @@
     "migrate:status": "node shared/src/db/migrate-cli.js status",
     "migrate:create": "node shared/src/db/migrate-cli.js create",
     "seed": "node shared/src/db/seed-cli.js",
+    "seed:key": "node shared/src/db/seed-cli.js --new",
+    "seed:revoke": "node shared/src/db/seed-cli.js --revoke",
     "lab:race": "node scripts/race-condition-lab.js",
     "lab:chaos": "node scripts/chaos-kill-worker.js",
     "lab:priority": "node scripts/priority-demo.js",

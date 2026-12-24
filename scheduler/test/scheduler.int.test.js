@@ -85,7 +85,7 @@ describe('Scheduler concurrency & misfire recovery', () => {
     for (let i = 0; i < 20; i += 1) {
       await db.query(
         `INSERT INTO schedules (tenant_id, name, queue, job_type, cron_expr, next_run_at)
-         VALUES ($1, $2, 'default', 'send_email', '* * * * *', now() - interval '5 seconds')`,
+         VALUES ($1, $2, 'default', 'send_email', '0 * * * *', now() - interval '5 seconds')`,
         [tenantId, `due-sched-${i}`],
       );
     }
