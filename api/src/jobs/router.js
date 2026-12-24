@@ -15,10 +15,10 @@ import {
  * @param {{ db: import('@flowforge/shared').DbPool, queue?: import('@flowforge/shared').RedisQueue }} deps
  * @returns {import('express').Router}
  */
-export function createJobsRouter({ db, queue }) {
+export function createJobsRouter({ db, queue, rateLimiter }) {
   const router = Router();
 
-  router.post('/', requireApiKey(db, 'jobs:write'), async (req, res) => {
+  router.post('/', requireApiKey(db, 'jobs:write', rateLimiter), async (req, res) => {
     const input = parseWithSchema(createJobBodySchema, req.body, 'Invalid job payload');
     const rawIdemKey = req.headers['idempotency-key'];
     const idempotencyKey =
@@ -38,20 +38,20 @@ export function createJobsRouter({ db, queue }) {
     res.status(deduplicated ? 200 : 202).json({ job, deduplicated });
   });
 
-  router.get('/', requireApiKey(db, 'jobs:read'), async (req, res) => {
+  router.get('/', requireApiKey(db, 'jobs:read', rateLimiter), async (req, res) => {
     const query = parseWithSchema(listJobsQuerySchema, req.query, 'Invalid query parameters');
     const result = await listJobs(db, { tenantId: req.auth.tenantId, query });
     res.json(result);
   });
 
-  router.get('/:id', requireApiKey(db, 'jobs:read'), async (req, res) => {
+  router.get('/:id', requireApiKey(db, 'jobs:read', rateLimiter), async (req, res) => {
     const { id } = parseWithSchema(jobIdParamSchema, req.params, 'Invalid job id');
     const result = await getJobById(db, { tenantId: req.auth.tenantId, jobId: id });
     if (!result) throw new NotFoundError('JOB_NOT_FOUND', `Job ${id} not found`);
     res.json(result);
   });
 
-  router.post('/:id/cancel', requireApiKey(db, 'jobs:write'), async (req, res) => {
+  router.post('/:id/cancel', requireApiKey(db, 'jobs:write', rateLimiter), async (req, res) => {
     const { id } = parseWithSchema(jobIdParamSchema, req.params, 'Invalid job id');
     const { job, outcome } = await cancelJob(db, { tenantId: req.auth.tenantId, jobId: id });
 
@@ -60,7 +60,7 @@ export function createJobsRouter({ db, queue }) {
     res.status(outcome === 'cancel_requested' ? 202 : 200).json({ job, outcome });
   });
 
-  router.post('/:id/requeue', requireApiKey(db, 'jobs:write'), async (req, res) => {
+  router.post('/:id/requeue', requireApiKey(db, 'jobs:write', rateLimiter), async (req, res) => {
     const { id } = parseWithSchema(jobIdParamSchema, req.params, 'Invalid job id');
     const job = await requeueDeadJob(db, { tenantId: req.auth.tenantId, jobId: id });
     if (queue) {

@@ -14,6 +14,7 @@ import { createSchedulesRouter } from './schedules/router.js';
  * @property {Logger} logger
  * @property {import('@flowforge/shared').DbPool} [db]
  * @property {import('@flowforge/shared').RedisQueue} [queue]
+ * @property {import('@flowforge/shared').TokenBucketRateLimiter} [rateLimiter]
  * @property {() => Promise<ReadinessReport>} checkReadiness Injected so tests can simulate a dead dependency.
  * @property {() => boolean} isShuttingDown
  */
@@ -64,9 +65,9 @@ export function createApp(deps) {
   });
 
   if (deps.db) {
-    app.use('/jobs', createJobsRouter({ db: deps.db, queue: deps.queue }));
-    app.use('/dlq', createDlqRouter({ db: deps.db, queue: deps.queue }));
-    app.use('/schedules', createSchedulesRouter({ db: deps.db }));
+    app.use('/jobs', createJobsRouter({ db: deps.db, queue: deps.queue, rateLimiter: deps.rateLimiter }));
+    app.use('/dlq', createDlqRouter({ db: deps.db, queue: deps.queue, rateLimiter: deps.rateLimiter }));
+    app.use('/schedules', createSchedulesRouter({ db: deps.db, rateLimiter: deps.rateLimiter }));
   }
 
   app.use((req, res) => {

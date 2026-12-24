@@ -61,3 +61,14 @@ export class ConflictError extends AppError {
     super(409, code, message, details);
   }
 }
+
+export class TooManyRequestsError extends AppError {
+  /**
+   * @param {number} retryAfterSec
+   * @param {string} [message]
+   */
+  constructor(retryAfterSec, message = 'Rate limit exceeded') {
+    super(429, 'RATE_LIMITED', message, { retry_after_seconds: retryAfterSec });
+    this.retryAfterSec = retryAfterSec;
+  }
+}

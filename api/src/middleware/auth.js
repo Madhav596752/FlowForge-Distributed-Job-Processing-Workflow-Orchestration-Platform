@@ -1,5 +1,6 @@
 import { createHash, timingSafeEqual } from 'node:crypto';
 import { ForbiddenError, UnauthorizedError } from '../errors.js';
+import { enforceTenantRateLimit } from './rate-limit.js';
 
 const API_KEY_PATTERN = /^ff_([a-z0-9]{8,16})_([A-Za-z0-9_-]{16,128})$/;
 
@@ -32,12 +33,14 @@ export function hashApiKey(rawKey) {
 
 /**
  * Authenticate requests using `api_keys` (indexed by `key_prefix`) and verify scope.
+ * Optionally enforces per-tenant token-bucket rate limiting when `rateLimiter` is provided.
  * @param {import('@flowforge/shared').DbPool} db
  * @param {string} requiredScope
+ * @param {import('@flowforge/shared').TokenBucketRateLimiter} [rateLimiter]
  * @returns {import('express').RequestHandler}
  */
-export function requireApiKey(db, requiredScope) {
-  return async (req, _res, next) => {
+export function requireApiKey(db, requiredScope, rateLimiter) {
+  return async (req, res, next) => {
     const rawKey = extractRawKey(req);
     if (!rawKey) return next(new UnauthorizedError());
 
@@ -78,6 +81,14 @@ export function requireApiKey(db, requiredScope) {
       apiKeyId: record.id,
       scopes: record.scopes,
     };
+
+    if (rateLimiter) {
+      try {
+        await enforceTenantRateLimit(rateLimiter, req, res, record.tenant_id);
+      } catch (err) {
+        return next(err);
+      }
+    }
 
     // Best-effort last_used_at update; never fail the request if this minor write blips.
     void db.query('UPDATE api_keys SET last_used_at = now() WHERE id = $1', [record.id]).catch((err) => {

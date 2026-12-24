@@ -9,10 +9,10 @@ import { jobIdParamSchema, listJobsQuerySchema } from './schemas.js';
  * @param {{ db: import('@flowforge/shared').DbPool, queue?: import('@flowforge/shared').RedisQueue }} deps
  * @returns {import('express').Router}
  */
-export function createDlqRouter({ db, queue }) {
+export function createDlqRouter({ db, queue, rateLimiter }) {
   const router = Router();
 
-  router.get('/', requireApiKey(db, 'jobs:read'), async (req, res) => {
+  router.get('/', requireApiKey(db, 'jobs:read', rateLimiter), async (req, res) => {
     const query = parseWithSchema(listJobsQuerySchema, req.query, 'Invalid DLQ query parameters');
     const result = await listJobs(db, {
       tenantId: req.auth.tenantId,
@@ -21,7 +21,7 @@ export function createDlqRouter({ db, queue }) {
     res.json(result);
   });
 
-  router.post('/:id/requeue', requireApiKey(db, 'jobs:write'), async (req, res) => {
+  router.post('/:id/requeue', requireApiKey(db, 'jobs:write', rateLimiter), async (req, res) => {
     const { id } = parseWithSchema(jobIdParamSchema, req.params, 'Invalid job id');
     const job = await requeueDeadJob(db, { tenantId: req.auth.tenantId, jobId: id });
     if (queue) {

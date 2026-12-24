@@ -7,6 +7,7 @@ import {
   postgresCheck,
   redisCheck,
   RedisQueue,
+  TokenBucketRateLimiter,
 } from '@flowforge/shared';
 import { createApp } from './app.js';
 import { apiConfigSchema } from './config.js';
@@ -24,10 +25,16 @@ async function main() {
 
   const { logger, db, redis, shutdown } = await bootstrapService('api', config);
 
+  const rateLimiter = new TokenBucketRateLimiter(redis, {
+    capacity: config.API_RATE_LIMIT_CAPACITY,
+    refillRatePerSec: config.API_RATE_LIMIT_REFILL_PER_SEC,
+  });
+
   const app = createApp({
     logger,
     db,
     queue: new RedisQueue(redis),
+    rateLimiter,
     checkReadiness: () => checkReadiness({ postgres: postgresCheck(db), redis: redisCheck(redis) }),
     isShuttingDown: () => shutdown.isShuttingDown,
   });
