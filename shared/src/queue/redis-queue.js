@@ -3,28 +3,29 @@
  * Zero queue libraries (no BullMQ/Bull/Agenda) — every state transition in Redis is explicit.
  */
 
-const KEY_PREFIX = 'ff';
+const DEFAULT_PREFIX = 'ff';
 
 /**
  * @param {string} queue
  * @param {'high' | 'normal' | 'low'} priority
+ * @param {string} [prefix='ff']
  * @returns {string}
  */
-export function readyQueueKey(queue, priority) {
-  return `${KEY_PREFIX}:queue:ready:${queue}:${priority}`;
+export function readyQueueKey(queue, priority, prefix = DEFAULT_PREFIX) {
+  return `${prefix}:queue:ready:${queue}:${priority}`;
 }
 
-export const DELAYED_QUEUE_KEY = `${KEY_PREFIX}:queue:delayed`;
-export const PROCESSING_QUEUE_KEY = `${KEY_PREFIX}:queue:processing`;
-export const DLQ_KEY = `${KEY_PREFIX}:queue:dlq`;
-export const LEASE_KEY_PREFIX = `${KEY_PREFIX}:lease:`;
-export const DEDUPE_KEY_PREFIX = `${KEY_PREFIX}:dedupe:`;
-export const WORKER_HB_PREFIX = `${KEY_PREFIX}:worker:hb:`;
-export const ACTIVE_WORKERS_KEY = `${KEY_PREFIX}:workers:active`;
+export const DELAYED_QUEUE_KEY = `${DEFAULT_PREFIX}:queue:delayed`;
+export const PROCESSING_QUEUE_KEY = `${DEFAULT_PREFIX}:queue:processing`;
+export const DLQ_KEY = `${DEFAULT_PREFIX}:queue:dlq`;
+export const LEASE_KEY_PREFIX = `${DEFAULT_PREFIX}:lease:`;
+export const DEDUPE_KEY_PREFIX = `${DEFAULT_PREFIX}:dedupe:`;
+export const WORKER_HB_PREFIX = `${DEFAULT_PREFIX}:worker:hb:`;
+export const ACTIVE_WORKERS_KEY = `${DEFAULT_PREFIX}:workers:active`;
 
 /**
  * Enqueue a job atomically:
- * - Dedupe via `ff:dedupe:{jobId}` so outbox relay retries cannot double-push.
+ * - Dedupe via `<prefix>:dedupe:<jobId>` so outbox relay retries cannot double-push.
  * - If runAtMs <= Redis server time, push to ready LIST; otherwise add to delayed ZSET.
  *
  * KEYS: [dedupeKey, readyKey, delayedKey]
@@ -59,7 +60,7 @@ return 1
 
 /**
  * Atomically pop one job from the first non-empty ready list, move it to `processing` ZSET
- * scored by `nowMs + leaseTtlMs`, and write `ff:lease:{jobId}`.
+ * scored by `nowMs + leaseTtlMs`, and write `<prefix>:lease:<jobId>`.
  *
  * KEYS: [processingKey, ...readyKeys]
  * ARGV: [leasePrefix, leaseValue, leaseTtlMs]
@@ -207,10 +208,66 @@ return 1
 export class RedisQueue {
   /** @type {import('ioredis').Redis} */
   #redis;
+  /** @type {string} */
+  #prefix;
 
-  /** @param {import('ioredis').Redis} redis */
-  constructor(redis) {
+  /**
+   * @param {import('ioredis').Redis} redis
+   * @param {{ keyPrefix?: string }} [options]
+   */
+  constructor(redis, options = {}) {
     this.#redis = redis;
+    this.#prefix = options.keyPrefix ?? DEFAULT_PREFIX;
+  }
+
+  /** @returns {string} */
+  get prefix() {
+    return this.#prefix;
+  }
+
+  /** @returns {string} */
+  get delayedKey() {
+    return `${this.#prefix}:queue:delayed`;
+  }
+
+  /** @returns {string} */
+  get processingKey() {
+    return `${this.#prefix}:queue:processing`;
+  }
+
+  /** @returns {string} */
+  get dlqKey() {
+    return `${this.#prefix}:queue:dlq`;
+  }
+
+  /** @returns {string} */
+  get activeWorkersKey() {
+    return `${this.#prefix}:workers:active`;
+  }
+
+  /**
+   * @param {string} queue
+   * @param {'high' | 'normal' | 'low'} priority
+   * @returns {string}
+   */
+  readyKey(queue, priority) {
+    return readyQueueKey(queue, priority, this.#prefix);
+  }
+
+  /**
+   * @param {string} jobId
+   * @returns {string}
+   */
+  leaseKey(jobId) {
+    return `${this.#prefix}:lease:${jobId}`;
+  }
+
+  /**
+   * @param {string} workerId
+   * @returns {string}
+   */
+  workerHbKey(workerId) {
+    return `${this.#prefix}:worker:hb:${workerId}`;
   }
 
   /**
@@ -226,8 +283,8 @@ export class RedisQueue {
    */
   async enqueue({ jobId, queue, priority, runAt, dedupeTtlSeconds = 86_400 }) {
     const runAtMs = runAt ? new Date(runAt).getTime() : 0;
-    const readyKey = readyQueueKey(queue, priority);
-    const dedupeKey = `${DEDUPE_KEY_PREFIX}${jobId}`;
+    const readyKey = this.readyKey(queue, priority);
+    const dedupeKey = `${this.#prefix}:dedupe:${jobId}`;
     const delayedMember = `${queue}:${priority}:${jobId}`;
 
     const res = await this.#redis.eval(
@@ -235,7 +292,7 @@ export class RedisQueue {
       3,
       dedupeKey,
       readyKey,
-      DELAYED_QUEUE_KEY,
+      this.delayedKey,
       jobId,
       delayedMember,
       String(runAtMs),
@@ -260,9 +317,9 @@ export class RedisQueue {
     const res = await this.#redis.eval(
       DEQUEUE_LUA,
       1 + readyKeys.length,
-      PROCESSING_QUEUE_KEY,
+      this.processingKey,
       ...readyKeys,
-      LEASE_KEY_PREFIX,
+      `${this.#prefix}:lease:`,
       leaseValue,
       String(leaseTtlMs),
     );
@@ -275,12 +332,12 @@ export class RedisQueue {
    * @returns {Promise<boolean>}
    */
   async renewLease({ jobId, workerId, leaseToken, leaseTtlMs }) {
-    const leaseKey = `${LEASE_KEY_PREFIX}${jobId}`;
+    const leaseKey = this.leaseKey(jobId);
     const leaseValue = `${workerId}:${leaseToken}`;
     const res = await this.#redis.eval(
       RENEW_LEASE_LUA,
       2,
-      PROCESSING_QUEUE_KEY,
+      this.processingKey,
       leaseKey,
       jobId,
       leaseValue,
@@ -295,19 +352,45 @@ export class RedisQueue {
    * @returns {Promise<boolean>}
    */
   async ack({ jobId, workerId, leaseToken }) {
-    const leaseKey = `${LEASE_KEY_PREFIX}${jobId}`;
-    const dedupeKey = `${DEDUPE_KEY_PREFIX}${jobId}`;
+    const leaseKey = this.leaseKey(jobId);
+    const dedupeKey = `${this.#prefix}:dedupe:${jobId}`;
     const leaseValue = `${workerId}:${leaseToken}`;
     const res = await this.#redis.eval(
       ACK_LUA,
       3,
-      PROCESSING_QUEUE_KEY,
+      this.processingKey,
       leaseKey,
       dedupeKey,
       jobId,
       leaseValue,
     );
     return Number(res) === 1;
+  }
+
+  /**
+   * Find job IDs in `processing` ZSET whose Redis lease score has expired (using Redis TIME).
+   * Catches workers killed between `dequeue.lua` and Postgres `#claimJob`.
+   * @param {number} [limit=100]
+   * @returns {Promise<string[]>}
+   */
+  async getExpiredProcessing(limit = 100) {
+    const [sec, usec] = await this.#redis.time();
+    const nowMs = Number(sec) * 1000 + Math.floor(Number(usec) / 1000);
+    return this.#redis.zrangebyscore(this.processingKey, '-inf', nowMs, 'LIMIT', 0, limit);
+  }
+
+  /**
+   * Force-clear Redis lease/processing/dedupe state for a job being reclaimed by the Reaper.
+   * @param {string} jobId
+   * @returns {Promise<void>}
+   */
+  async reclaimLease(jobId) {
+    await this.#redis
+      .multi()
+      .del(this.leaseKey(jobId))
+      .zrem(this.processingKey, jobId)
+      .del(`${this.#prefix}:dedupe:${jobId}`)
+      .exec();
   }
 
   /**
@@ -324,17 +407,17 @@ export class RedisQueue {
    * @returns {Promise<boolean>}
    */
   async scheduleRetry({ jobId, queue, priority, workerId, leaseToken, delayMs, dedupeTtlSeconds = 86_400 }) {
-    const leaseKey = `${LEASE_KEY_PREFIX}${jobId}`;
-    const dedupeKey = `${DEDUPE_KEY_PREFIX}${jobId}`;
+    const leaseKey = this.leaseKey(jobId);
+    const dedupeKey = `${this.#prefix}:dedupe:${jobId}`;
     const leaseValue = `${workerId}:${leaseToken}`;
     const delayedMember = `${queue}:${priority}:${jobId}`;
     const res = await this.#redis.eval(
       SCHEDULE_RETRY_LUA,
       4,
-      PROCESSING_QUEUE_KEY,
+      this.processingKey,
       leaseKey,
       dedupeKey,
-      DELAYED_QUEUE_KEY,
+      this.delayedKey,
       jobId,
       leaseValue,
       delayedMember,
@@ -350,7 +433,7 @@ export class RedisQueue {
    * @returns {Promise<void>}
    */
   async pushDlq(jobId) {
-    await this.#redis.zadd(DLQ_KEY, Date.now(), jobId);
+    await this.#redis.zadd(this.dlqKey, Date.now(), jobId);
   }
 
   /**
@@ -359,7 +442,7 @@ export class RedisQueue {
    * @returns {Promise<void>}
    */
   async removeDlq(jobId) {
-    await this.#redis.zrem(DLQ_KEY, jobId);
+    await this.#redis.zrem(this.dlqKey, jobId);
   }
 
   /**
@@ -371,8 +454,8 @@ export class RedisQueue {
     const res = await this.#redis.eval(
       PROMOTE_DELAYED_LUA,
       1,
-      DELAYED_QUEUE_KEY,
-      `${KEY_PREFIX}:queue:ready:`,
+      this.delayedKey,
+      `${this.#prefix}:queue:ready:`,
       String(batchSize),
     );
     return Number(res);
@@ -390,11 +473,11 @@ export class RedisQueue {
       concurrency,
       updatedAt: new Date().toISOString(),
     });
-    const hbKey = `${WORKER_HB_PREFIX}${workerId}`;
+    const hbKey = this.workerHbKey(workerId);
     await this.#redis
       .multi()
       .set(hbKey, payload, 'EX', ttlSeconds)
-      .zadd(ACTIVE_WORKERS_KEY, Date.now(), workerId)
+      .zadd(this.activeWorkersKey, Date.now(), workerId)
       .exec();
   }
 
@@ -404,6 +487,26 @@ export class RedisQueue {
    * @returns {Promise<void>}
    */
   async unregisterWorker(workerId) {
-    await this.#redis.multi().del(`${WORKER_HB_PREFIX}${workerId}`).zrem(ACTIVE_WORKERS_KEY, workerId).exec();
+    await this.#redis.multi().del(this.workerHbKey(workerId)).zrem(this.activeWorkersKey, workerId).exec();
+  }
+
+  /**
+   * Detect workers whose heartbeat key expired and remove them from the active set.
+   * @returns {Promise<string[]>} List of dead worker IDs pruned.
+   */
+  async pruneDeadWorkers() {
+    const workers = await this.#redis.zrange(this.activeWorkersKey, 0, -1);
+    if (workers.length === 0) return [];
+
+    /** @type {string[]} */
+    const dead = [];
+    for (const workerId of workers) {
+      const alive = await this.#redis.exists(this.workerHbKey(workerId));
+      if (alive === 0) {
+        await this.#redis.zrem(this.activeWorkersKey, workerId);
+        dead.push(workerId);
+      }
+    }
+    return dead;
   }
 }

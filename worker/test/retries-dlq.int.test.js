@@ -6,7 +6,6 @@ import {
   createDbPool,
   createLogger,
   createRedis,
-  DLQ_KEY,
   Migrator,
   OutboxRelay,
   RedisQueue,
@@ -19,7 +18,7 @@ import { Worker } from '../src/worker.js';
 const logger = createLogger({ service: 'retries-dlq-test', level: 'silent' });
 const redisUrl = process.env.REDIS_URL ?? 'redis://localhost:6379';
 
-/** @type {import('../../shared/test/helpers/test-db.js').TestDatabase} */
+const redisPrefix = `ff-rint-${randomUUID().slice(0, 8)}`;
 let testDb;
 /** @type {import('@flowforge/shared').DbPool} */
 let db;
@@ -38,7 +37,7 @@ beforeAll(async () => {
   db = createDbPool({ connectionString: testDb.url, max: 10, applicationName: 'ff-retries-int', logger });
   redis = createRedis({ url: redisUrl, connectionName: 'ff-retries-int', logger });
   await redis.connect();
-  queue = new RedisQueue(redis);
+  queue = new RedisQueue(redis, { keyPrefix: redisPrefix });
 
   const slug = `dlq-t-${randomUUID().slice(0, 8)}`;
   const { rows } = await db.query('INSERT INTO tenants (slug, name) VALUES ($1, $2) RETURNING id', [slug, 'DLQ Test']);
@@ -64,7 +63,7 @@ beforeAll(async () => {
 });
 
 beforeEach(async () => {
-  const keys = await redis.keys('ff:*');
+  const keys = await redis.keys(`${redisPrefix}:*`);
   if (keys.length > 0) await redis.del(...keys);
 });
 
@@ -189,11 +188,13 @@ describe('Exponential backoff retries + Redis delay ZSET + DLQ', () => {
 
     await waitFor(async () => {
       const { rows } = await db.query('SELECT status FROM jobs WHERE id = $1', [jobId]);
-      return rows[0].status === 'DEAD_LETTER' ? rows[0] : null;
+      if (rows[0].status !== 'DEAD_LETTER') return null;
+      const score = await redis.zscore(queue.dlqKey, jobId);
+      return score !== null ? rows[0] : null;
     });
 
     // Verify job is in Redis DLQ ZSET
-    expect(await redis.zscore(DLQ_KEY, jobId)).not.toBeNull();
+    expect(await redis.zscore(queue.dlqKey, jobId)).not.toBeNull();
 
     // GET /dlq lists the dead job
     const dlqList = await request(app).get('/dlq').set('x-api-key', apiKey);
@@ -205,7 +206,7 @@ describe('Exponential backoff retries + Redis delay ZSET + DLQ', () => {
     const requeued = await request(app).post(`/dlq/${jobId}/requeue`).set('x-api-key', apiKey);
     expect(requeued.status).toBe(202);
     expect(requeued.body.job.replay_count).toBe(1);
-    expect(await redis.zscore(DLQ_KEY, jobId)).toBeNull();
+    expect(await redis.zscore(queue.dlqKey, jobId)).toBeNull();
 
     // Requeued job now succeeds!
     const completed = await waitFor(async () => {

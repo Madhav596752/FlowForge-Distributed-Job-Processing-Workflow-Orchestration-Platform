@@ -6,7 +6,6 @@ import {
   createRedis,
   Migrator,
   OutboxRelay,
-  PROCESSING_QUEUE_KEY,
   RedisQueue,
   withTransaction,
 } from '@flowforge/shared';
@@ -18,7 +17,7 @@ import { Worker } from '../src/worker.js';
 const logger = createLogger({ service: 'worker-int-test', level: 'silent' });
 const redisUrl = process.env.REDIS_URL ?? 'redis://localhost:6379';
 
-/** @type {import('../../shared/test/helpers/test-db.js').TestDatabase} */
+const redisPrefix = `ff-wint-${randomUUID().slice(0, 8)}`;
 let testDb;
 /** @type {import('@flowforge/shared').DbPool} */
 let db;
@@ -35,7 +34,7 @@ beforeAll(async () => {
   db = createDbPool({ connectionString: testDb.url, max: 10, applicationName: 'ff-worker-int', logger });
   redis = createRedis({ url: redisUrl, connectionName: 'ff-worker-int', logger });
   await redis.connect();
-  queue = new RedisQueue(redis);
+  queue = new RedisQueue(redis, { keyPrefix: redisPrefix });
 
   const { rows } = await db.query(
     `INSERT INTO tenants (slug, name) VALUES ($1, 'Worker Test Tenant') RETURNING id`,
@@ -46,7 +45,7 @@ beforeAll(async () => {
 
 beforeEach(async () => {
   // Clean Redis keys between tests so each test starts with empty queues.
-  const keys = await redis.keys('ff:*');
+  const keys = await redis.keys(`${redisPrefix}:*`);
   if (keys.length > 0) await redis.del(...keys);
 });
 
@@ -146,8 +145,8 @@ describe('OutboxRelay + Worker end-to-end', () => {
     });
 
     // Redis processing ZSET and lease key must be cleaned up
-    expect(await redis.zcard(PROCESSING_QUEUE_KEY)).toBe(0);
-    expect(await redis.get(`ff:lease:${jobId}`)).toBeNull();
+    expect(await redis.zcard(queue.processingKey)).toBe(0);
+    expect(await redis.get(queue.leaseKey(jobId))).toBeNull();
   });
 
   it('enforces configurable worker concurrency limit', async () => {
@@ -239,7 +238,7 @@ describe('OutboxRelay + Worker end-to-end', () => {
     await queue.enqueue({ jobId, queue: 'default', priority: 'normal' });
 
     const popped = await queue.dequeue({
-      readyKeys: ['ff:queue:ready:default:normal'],
+      readyKeys: [queue.readyKey('default', 'normal')],
       workerId: 'worker-2',
       leaseToken: 'token-2',
       leaseTtlMs: 30_000,
@@ -249,7 +248,7 @@ describe('OutboxRelay + Worker end-to-end', () => {
     // Worker 1 tries to ack with an old token -> rejected!
     const staleAck = await queue.ack({ jobId, workerId: 'worker-1', leaseToken: 'token-1' });
     expect(staleAck).toBe(false);
-    expect(await redis.get(`ff:lease:${jobId}`)).toBe('worker-2:token-2');
+    expect(await redis.get(queue.leaseKey(jobId))).toBe('worker-2:token-2');
 
     // Worker 2 acks with valid token -> succeeds!
     const validAck = await queue.ack({ jobId, workerId: 'worker-2', leaseToken: 'token-2' });

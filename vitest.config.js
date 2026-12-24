@@ -20,9 +20,10 @@ export default defineConfig({
         extends: true,
         test: {
           name: 'integration',
-          // Real Postgres (docker compose). Each test file creates and drops its own database.
+          // Real Postgres + Redis (docker compose). Run files sequentially so Redis keyspaces don't collide.
           include: ['*/test/**/*.int.test.js'],
           exclude: ['**/node_modules/**'],
+          fileParallelism: false,
           testTimeout: 30_000,
           hookTimeout: 30_000,
         },

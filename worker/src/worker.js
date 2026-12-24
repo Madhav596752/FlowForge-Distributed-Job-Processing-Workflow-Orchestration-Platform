@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { calculateBackoffDelay, readyQueueKey, withTransaction } from '@flowforge/shared';
+import { calculateBackoffDelay, withTransaction } from '@flowforge/shared';
 import { JobExecutionError } from './handlers/registry.js';
 
 /** @typedef {import('@flowforge/shared').DbPool} DbPool */
@@ -184,7 +184,7 @@ export class Worker {
     const keys = [];
     for (const priority of priorities) {
       for (const q of this.#queues) {
-        keys.push(readyQueueKey(q, priority));
+        keys.push(this.#queue.readyKey(q, priority));
       }
     }
     return keys;
