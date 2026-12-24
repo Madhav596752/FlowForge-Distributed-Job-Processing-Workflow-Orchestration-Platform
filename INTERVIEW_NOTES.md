@@ -270,3 +270,31 @@ FlowForge's **Token Bucket** (`TOKEN_BUCKET_LUA` using Redis `TIME`):
 - Runs atomically in a single Redis Lua script (no race conditions between reading remaining tokens and updating the bucket), returning exact `X-RateLimit-Remaining` and `Retry-After` headers.
 
 **Follow-up soundbite:** *"Fixed windows allow 2x boundary bursts; a Redis Lua token bucket enforces both burst capacity and sustained rate atomically."*
+
+
+---
+
+## Phase 8: Multi-Tenancy, Security Hardening & Audit Logging
+
+### Q19: How do you design API key storage and authentication so key lookups are O(1) without ever storing plaintext keys or leaking timing side-channels?
+
+**Strong Answer:**  
+FlowForge uses a **`ff_<prefix>_<secret>`** split-token format:
+1. **`key_prefix`** (12 random hex chars, not secret) is indexed with a `UNIQUE` index (`api_keys_key_prefix_key`). On every request, we extract the prefix and do a single O(log N) lookup.
+2. **`key_hash`** stores `SHA-256(rawKey)` (32 bytes). Because the key has 192 bits of cryptographic entropy, fast SHA-256 is safe against brute-force (unlike user passwords which need Argon2/bcrypt), keeping auth overhead < 1ms.
+3. We compare `SHA-256(incomingKey)` against `key_hash` using **`crypto.timingSafeEqual`** to prevent timing side-channels.
+4. The `raw_key` is returned **once** at creation (`POST /api-keys`), never stored, and `GET /api-keys` never selects `key_hash`. Every creation and revocation is written to `audit_logs` inside the same transaction.
+
+**Follow-up soundbite:** *"Split keys into an indexed non-secret prefix for O(1) lookup and a 256-bit random secret verified via `timingSafeEqual(sha256(key))`."*
+
+---
+
+### Q20: How do you protect a multi-tenant job platform against a "noisy neighbor" tenant?
+
+**Strong Answer:**  
+A noisy neighbor can hurt other tenants in two ways: flooding the **API** or flooding the **Workers**. FlowForge defends both layers per `tenant_id`:
+1. **API Layer (Token-Bucket Rate Limit + Body Size Limit):** Each tenant gets an isolated Redis token bucket (`ff:ratelimit:{tenantId}` with optional per-tenant `rate_limit_capacity` and `rate_limit_refill_per_sec` overrides), plus `helmet()` headers and a strict `256kb` JSON body limit (`413 PAYLOAD_TOO_LARGE`).
+2. **Storage Layer (Queued Job Quota):** `createJob` checks active/queued jobs against `tenants.max_queued_jobs` inside the transaction, returning `429 TENANT_QUOTA_EXCEEDED` before Postgres/Redis fill up.
+3. **Tenant Isolation:** Every query (`jobs`, `dlq`, `schedules`, `api_keys`, `audit_logs`) scopes by `tenant_id = $tenantId` from the verified API key — returning `404` (never `403`) on cross-tenant IDs so Tenant A cannot even probe whether a UUID belongs to Tenant B.
+
+**Follow-up soundbite:** *"Defend multi-tenancy at every boundary: token-bucket rate limits on ingress, queued quotas in Postgres, and `tenant_id` scoping returning 404 on cross-tenant IDs."*

@@ -81,3 +81,12 @@
 - **Concept:** Starvation-free weighted priority polling (`5:3:2` rotation across `high`/`normal`/`low` Redis lists), self-healing per-job-type concurrency limits (TTL-scored Redis ZSET + Lua), and per-tenant Redis Token-Bucket API rate limiting (`429` + `Retry-After`).
 - **Bug Risk:** Plain `INCR`/`DECR` semaphores leaking forever on `SIGKILL`, strict priority (`high` always first) starving `low` jobs indefinitely, and fixed-window rate limiters allowing 2x boundary bursts.
 - **Trade-off:** When a job hits its per-type concurrency limit after `DEQUEUE_LUA`, we defer it briefly (`75ms`) to `ff:queue:delayed` rather than burning `attempts` in `job_attempts` — keeping attempt history clean at the cost of a small Redis round-trip.
+
+
+---
+
+## Phase 8 — Multi-Tenancy, Security Hardening, Quotas & Audit Logging
+
+- **Concept:** Full tenant isolation (`tenant_id` scoped queries returning `404` on cross-tenant access), `ff_<prefix>_<secret>` API key lifecycle (`/api-keys` create/list/revoke with `SHA-256` + `timingSafeEqual`), immutable `audit_logs` (`API_KEY_CREATED`, `API_KEY_REVOKED`), per-tenant queued-job quotas (`max_queued_jobs`) & rate-limit overrides, `helmet()` headers, and `256kb` body limits (`413`).
+- **Bug Risk:** Returning `403 Forbidden` instead of `404 Not Found` on cross-tenant resource IDs (leaks existence of another tenant's UUIDs), or letting idempotent retries fail `max_queued_jobs` quota checks.
+- **Trade-off:** Checking `count(*)` against `max_queued_jobs` in Postgres on `POST /jobs` adds one fast index-backed query per new job in exchange for hard protection against a single tenant exhausting queue storage.
