@@ -8,6 +8,7 @@ export * from './domain.js';
 export * from './db/pool.js';
 export * from './db/migrator.js';
 export * from './db/dev-keys.js';
+export * from './metrics.js';
 export * from './queue/redis-queue.js';
 export * from './queue/outbox-relay.js';
 export * from './queue/backoff.js';

@@ -50,7 +50,7 @@ export class OutboxRelay {
 
     const relayed = await withTransaction(this.#db, async (client) => {
       const { rows } = await client.query(
-        `SELECT o.id AS outbox_id, o.job_id, o.event_type, j.queue, j.priority, j.run_at, j.status
+        `SELECT o.id AS outbox_id, o.job_id, o.event_type, j.queue, j.priority, j.run_at, j.status, j.correlation_id
          FROM outbox_events o
          JOIN jobs j ON j.id = o.job_id
          WHERE o.published_at IS NULL
@@ -71,6 +71,10 @@ export class OutboxRelay {
             priority: row.priority,
             runAt: row.run_at,
           });
+          this.#logger.debug(
+            { job_id: row.job_id, correlation_id: row.correlation_id, event_type: row.event_type, queue: row.queue },
+            'outbox relayed job to Redis',
+          );
         }
 
         await client.query(
