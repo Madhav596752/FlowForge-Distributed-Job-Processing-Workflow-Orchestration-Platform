@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { computeNextRun, planScheduleTick, validateCronSchedule } from '@flowforge/shared';
+import {
+  computeNextRun,
+  describeCron,
+  getNextCronRuns,
+  planScheduleTick,
+  validateCronSchedule,
+} from '@flowforge/shared';
 
 describe('cron helpers', () => {
   it('computes UTC next run respecting IANA timezones', () => {
@@ -64,5 +70,25 @@ describe('cron helpers', () => {
       nextRunAt: new Date('2026-12-24T11:00:00Z'),
       missed: true,
     });
+  });
+
+  it('computes the next N cron runs in chronological order', () => {
+    const runs = getNextCronRuns({
+      cronExpr: '*/15 * * * *',
+      timezone: 'UTC',
+      count: 3,
+      fromDate: new Date('2026-12-24T10:00:00Z'),
+    });
+    expect(runs.map((d) => d.toISOString())).toEqual([
+      '2026-12-24T10:15:00.000Z',
+      '2026-12-24T10:30:00.000Z',
+      '2026-12-24T10:45:00.000Z',
+    ]);
+  });
+
+  it('produces human-readable cron descriptions', () => {
+    expect(describeCron('0 9 * * 1')).toBe('Every Monday at 09:00');
+    expect(describeCron('30 14 * * *')).toBe('Every day at 14:30');
+    expect(describeCron('*/5 * * * *')).toBe('Every 5 minutes');
   });
 });
