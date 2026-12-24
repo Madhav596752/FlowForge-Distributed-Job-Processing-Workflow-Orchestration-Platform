@@ -1,10 +1,11 @@
-import { bootstrapService, ConfigError, loadConfig } from '@flowforge/shared';
+import { bootstrapService, ConfigError, loadConfig, RedisQueue } from '@flowforge/shared';
 import { schedulerConfigSchema } from './config.js';
+import { Scheduler } from './scheduler.js';
 
 /**
- * Scheduler process.
- * Current scope (Phase 1): validated config, verified Postgres + Redis connections, graceful
- * shutdown. The cron tick loop (SKIP LOCKED over schedules_due_idx) is added in the scheduler phase.
+ * Scheduler process:
+ * Claims due cron schedules with `FOR UPDATE SKIP LOCKED`, creates jobs + outbox events,
+ * and promotes due delayed jobs in Redis.
  */
 async function main() {
   /** @type {import('./config.js').SchedulerConfig} */
@@ -16,11 +17,18 @@ async function main() {
     process.exit(1);
   }
 
-  const { logger } = await bootstrapService('scheduler', config);
-  logger.info(
-    { tickMs: config.SCHEDULER_TICK_MS, batchSize: config.SCHEDULER_BATCH_SIZE },
-    'scheduler started (cron tick loop not implemented yet)',
-  );
+  const { logger, db, redis, shutdown } = await bootstrapService('scheduler', config);
+  const queue = new RedisQueue(redis);
+  const scheduler = new Scheduler({
+    db,
+    queue,
+    logger,
+    tickMs: config.SCHEDULER_TICK_MS,
+    batchSize: config.SCHEDULER_BATCH_SIZE,
+  });
+
+  shutdown.register('scheduler', () => scheduler.stop());
+  scheduler.start();
 }
 
 void main();
