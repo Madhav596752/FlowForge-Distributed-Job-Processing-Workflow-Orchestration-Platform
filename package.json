@@ -29,6 +29,7 @@
     "seed": "node shared/src/db/seed-cli.js",
     "lab:race": "node scripts/race-condition-lab.js",
     "lab:chaos": "node scripts/chaos-kill-worker.js",
+    "lab:priority": "node scripts/priority-demo.js",
     "dev:api": "node --watch api/src/main.js",
     "dev:worker": "node --watch worker/src/main.js",
     "dev:scheduler": "node --watch scheduler/src/main.js",
