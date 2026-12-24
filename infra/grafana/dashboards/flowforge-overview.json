@@ -1,0 +1,88 @@
+{
+  "annotations": { "list": [] },
+  "editable": true,
+  "fiscalYearStartMonth": 0,
+  "graphTooltip": 1,
+  "id": null,
+  "links": [],
+  "panels": [
+    {
+      "datasource": { "type": "prometheus", "uid": "Prometheus" },
+      "fieldConfig": { "defaults": { "unit": "ops" }, "overrides": [] },
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 0 },
+      "id": 1,
+      "title": "Job Throughput (per sec)",
+      "type": "timeseries",
+      "targets": [
+        { "expr": "sum(rate(flowforge_jobs_enqueued_total[1m]))", "legendFormat": "enqueued", "refId": "A" },
+        { "expr": "sum(rate(flowforge_jobs_completed_total[1m]))", "legendFormat": "completed", "refId": "B" },
+        { "expr": "sum(rate(flowforge_jobs_failed_total[1m]))", "legendFormat": "failed", "refId": "C" },
+        { "expr": "sum(rate(flowforge_jobs_retried_total[1m]))", "legendFormat": "retried", "refId": "D" },
+        { "expr": "sum(rate(flowforge_jobs_dead_letter_total[1m]))", "legendFormat": "dead_letter", "refId": "E" }
+      ]
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "Prometheus" },
+      "fieldConfig": { "defaults": { "unit": "short" }, "overrides": [] },
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 0 },
+      "id": 2,
+      "title": "Queue Depth by Status",
+      "type": "timeseries",
+      "targets": [
+        { "expr": "sum by (status) (flowforge_queue_depth)", "legendFormat": "{{status}}", "refId": "A" }
+      ]
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "Prometheus" },
+      "fieldConfig": { "defaults": { "unit": "s" }, "overrides": [] },
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 8 },
+      "id": 3,
+      "title": "Job Execution Duration (p50 / p95 / p99)",
+      "type": "timeseries",
+      "targets": [
+        { "expr": "histogram_quantile(0.50, sum by (le) (rate(flowforge_job_duration_seconds_bucket[5m])))", "legendFormat": "p50", "refId": "A" },
+        { "expr": "histogram_quantile(0.95, sum by (le) (rate(flowforge_job_duration_seconds_bucket[5m])))", "legendFormat": "p95", "refId": "B" },
+        { "expr": "histogram_quantile(0.99, sum by (le) (rate(flowforge_job_duration_seconds_bucket[5m])))", "legendFormat": "p99", "refId": "C" }
+      ]
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "Prometheus" },
+      "fieldConfig": { "defaults": { "unit": "short" }, "overrides": [] },
+      "gridPos": { "h": 8, "w": 4, "x": 12, "y": 8 },
+      "id": 4,
+      "title": "Active Workers",
+      "type": "stat",
+      "targets": [
+        { "expr": "max(flowforge_active_workers)", "legendFormat": "workers", "refId": "A" }
+      ]
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "Prometheus" },
+      "fieldConfig": { "defaults": { "unit": "ops" }, "overrides": [] },
+      "gridPos": { "h": 8, "w": 8, "x": 16, "y": 8 },
+      "id": 5,
+      "title": "Lock & Lease Failures",
+      "type": "timeseries",
+      "targets": [
+        { "expr": "sum by (source) (rate(flowforge_lock_failures_total[1m]))", "legendFormat": "{{source}}", "refId": "A" }
+      ]
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "Prometheus" },
+      "fieldConfig": { "defaults": { "unit": "reqps" }, "overrides": [] },
+      "gridPos": { "h": 8, "w": 24, "x": 0, "y": 16 },
+      "id": 6,
+      "title": "API HTTP Requests by Status Code",
+      "type": "timeseries",
+      "targets": [
+        { "expr": "sum by (status_code) (rate(flowforge_http_requests_total[1m]))", "legendFormat": "HTTP {{status_code}}", "refId": "A" }
+      ]
+    }
+  ],
+  "refresh": "5s",
+  "schemaVersion": 39,
+  "tags": ["flowforge"],
+  "time": { "from": "now-15m", "to": "now" },
+  "title": "FlowForge Overview",
+  "uid": "flowforge-overview"
+}
