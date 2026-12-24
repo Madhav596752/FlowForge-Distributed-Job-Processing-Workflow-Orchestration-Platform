@@ -41,7 +41,7 @@ async function main() {
 
     await client.query(
       `INSERT INTO api_keys (tenant_id, name, key_prefix, key_hash, scopes)
-       VALUES ($1, 'Local Dev Key', $2, $3, ARRAY['jobs:read', 'jobs:write'])`,
+       VALUES ($1, 'Local Dev Key', $2, $3, ARRAY['jobs:read', 'jobs:write', 'keys:manage'])`,
       [tenant.id, prefix, keyHash],
     );
 
