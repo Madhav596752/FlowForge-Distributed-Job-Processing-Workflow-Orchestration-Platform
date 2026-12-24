@@ -2,7 +2,7 @@ import { Router } from 'express';
 import { NotFoundError } from '../errors.js';
 import { requireApiKey } from '../middleware/auth.js';
 import { parseWithSchema } from '../middleware/validate.js';
-import { cancelJob, createJob, getJobById, listJobs } from './repository.js';
+import { cancelJob, createJob, getJobById, listJobs, requeueDeadJob } from './repository.js';
 import {
   createJobBodySchema,
   idempotencyKeySchema,
@@ -12,10 +12,10 @@ import {
 
 /**
  * Create the `/jobs` router.
- * @param {{ db: import('@flowforge/shared').DbPool }} deps
+ * @param {{ db: import('@flowforge/shared').DbPool, queue?: import('@flowforge/shared').RedisQueue }} deps
  * @returns {import('express').Router}
  */
-export function createJobsRouter({ db }) {
+export function createJobsRouter({ db, queue }) {
   const router = Router();
 
   router.post('/', requireApiKey(db, 'jobs:write'), async (req, res) => {
@@ -58,6 +58,16 @@ export function createJobsRouter({ db }) {
     req.log.info({ job_id: job.id, tenant_id: req.auth.tenantId, outcome }, 'job cancellation processed');
 
     res.status(outcome === 'cancel_requested' ? 202 : 200).json({ job, outcome });
+  });
+
+  router.post('/:id/requeue', requireApiKey(db, 'jobs:write'), async (req, res) => {
+    const { id } = parseWithSchema(jobIdParamSchema, req.params, 'Invalid job id');
+    const job = await requeueDeadJob(db, { tenantId: req.auth.tenantId, jobId: id });
+    if (queue) {
+      await queue.removeDlq(id).catch((err) => req.log.warn({ err, job_id: id }, 'failed to remove job from Redis DLQ'));
+    }
+    req.log.info({ job_id: job.id, tenant_id: req.auth.tenantId, replay_count: job.replay_count }, 'dead job requeued');
+    res.status(202).json({ job });
   });
 
   return router;

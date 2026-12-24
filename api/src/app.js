@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import express from 'express';
 import { pinoHttp } from 'pino-http';
 import { AppError } from './errors.js';
+import { createDlqRouter } from './jobs/dlq-router.js';
 import { createJobsRouter } from './jobs/router.js';
 
 /** @typedef {import('@flowforge/shared').Logger} Logger */
@@ -11,6 +12,7 @@ import { createJobsRouter } from './jobs/router.js';
  * @typedef {Object} AppDependencies
  * @property {Logger} logger
  * @property {import('@flowforge/shared').DbPool} [db]
+ * @property {import('@flowforge/shared').RedisQueue} [queue]
  * @property {() => Promise<ReadinessReport>} checkReadiness Injected so tests can simulate a dead dependency.
  * @property {() => boolean} isShuttingDown
  */
@@ -61,7 +63,8 @@ export function createApp(deps) {
   });
 
   if (deps.db) {
-    app.use('/jobs', createJobsRouter({ db: deps.db }));
+    app.use('/jobs', createJobsRouter({ db: deps.db, queue: deps.queue }));
+    app.use('/dlq', createDlqRouter({ db: deps.db, queue: deps.queue }));
   }
 
   app.use((req, res) => {

@@ -6,6 +6,7 @@ import {
   loadConfig,
   postgresCheck,
   redisCheck,
+  RedisQueue,
 } from '@flowforge/shared';
 import { createApp } from './app.js';
 import { apiConfigSchema } from './config.js';
@@ -26,6 +27,7 @@ async function main() {
   const app = createApp({
     logger,
     db,
+    queue: new RedisQueue(redis),
     checkReadiness: () => checkReadiness({ postgres: postgresCheck(db), redis: redisCheck(redis) }),
     isShuttingDown: () => shutdown.isShuttingDown,
   });

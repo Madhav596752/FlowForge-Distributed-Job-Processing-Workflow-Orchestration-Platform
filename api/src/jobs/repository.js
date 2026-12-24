@@ -202,3 +202,44 @@ export async function cancelJob(db, { tenantId, jobId }) {
     return { job: updated[0], outcome: 'cancelled' };
   });
 }
+
+/**
+ * Requeue a DEAD_LETTER job: resets attempts to 0, increments replay_count, keeps
+ * lease_version + job_attempts audit history intact, and writes a JOB_REPLAY outbox event.
+ * @param {DbPool} db
+ * @param {{ tenantId: string, jobId: string }} params
+ */
+export async function requeueDeadJob(db, { tenantId, jobId }) {
+  return withTransaction(db, async (client) => {
+    const { rows } = await client.query('SELECT * FROM jobs WHERE id = $1 AND tenant_id = $2 FOR UPDATE', [
+      jobId,
+      tenantId,
+    ]);
+    const current = rows[0];
+    if (!current) {
+      throw new NotFoundError('JOB_NOT_FOUND', `Job ${jobId} not found`);
+    }
+    if (current.status !== 'DEAD_LETTER') {
+      throw new ConflictError('JOB_NOT_DEAD', `Only DEAD_LETTER jobs can be requeued (current status: ${current.status})`);
+    }
+
+    const { rows: updated } = await client.query(
+      `UPDATE jobs
+       SET status = 'PENDING',
+           attempts = 0,
+           replay_count = replay_count + 1,
+           run_at = now(),
+           finished_at = NULL,
+           last_error = NULL,
+           cancel_requested = false,
+           locked_by = NULL,
+           lease_expires_at = NULL
+       WHERE id = $1
+       RETURNING *`,
+      [jobId],
+    );
+
+    await client.query(`INSERT INTO outbox_events (job_id, event_type) VALUES ($1, 'JOB_REPLAY')`, [jobId]);
+    return updated[0];
+  });
+}
