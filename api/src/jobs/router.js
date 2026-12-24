@@ -2,8 +2,9 @@ import { Router } from 'express';
 import { NotFoundError } from '../errors.js';
 import { requireApiKey } from '../middleware/auth.js';
 import { parseWithSchema } from '../middleware/validate.js';
-import { cancelJob, createJob, getJobById, listJobs, requeueDeadJob } from './repository.js';
+import { bulkUpdateJobs, cancelJob, createJob, getJobById, listJobs, requeueDeadJob } from './repository.js';
 import {
+  bulkJobsBodySchema,
   createJobBodySchema,
   idempotencyKeySchema,
   jobIdParamSchema,
@@ -17,6 +18,18 @@ import {
  */
 export function createJobsRouter({ db, queue, rateLimiter, metrics }) {
   const router = Router();
+
+  router.post('/bulk', requireApiKey(db, 'jobs:write', rateLimiter), async (req, res) => {
+    const { action, ids } = parseWithSchema(bulkJobsBodySchema, req.body, 'Invalid bulk job payload');
+    const result = await bulkUpdateJobs(db, { tenantId: req.auth.tenantId, action, ids });
+    if (action === 'retry' && queue) {
+      await Promise.all(
+        result.ids.map((id) => queue.removeDlq(id).catch(() => undefined)),
+      );
+    }
+    req.log.info({ tenant_id: req.auth.tenantId, action, updated: result.updated }, 'bulk job action');
+    res.json(result);
+  });
 
   router.post('/', requireApiKey(db, 'jobs:write', rateLimiter), async (req, res) => {
     const input = parseWithSchema(createJobBodySchema, req.body, 'Invalid job payload');

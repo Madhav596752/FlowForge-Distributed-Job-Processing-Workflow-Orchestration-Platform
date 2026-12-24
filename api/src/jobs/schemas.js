@@ -21,14 +21,25 @@ export const jobIdParamSchema = z.object({
   id: z.uuid('invalid job id'),
 });
 
+export const JOB_SORT_COLUMNS = ['created_at', 'status', 'priority', 'attempts'];
+export const SORT_DIRS = ['asc', 'desc'];
+
 export const listJobsQuerySchema = z.object({
   status: z.enum(JOB_STATUSES).optional(),
   queue: z.string().regex(QUEUE_NAME_PATTERN, 'invalid queue filter').optional(),
   type: z.string().regex(JOB_TYPE_PATTERN, 'invalid type filter').optional(),
   priority: z.enum(JOB_PRIORITIES).optional(),
   q: z.string().trim().min(1).max(128).optional(),
+  sort_by: z.enum(JOB_SORT_COLUMNS).default('created_at'),
+  sort_dir: z.enum(SORT_DIRS).default('desc'),
   limit: z.coerce.number().int().min(1).max(100).default(20),
+  offset: z.coerce.number().int().min(0).max(10_000).optional(),
   cursor: z.string().min(1).max(512).optional(),
+});
+
+export const bulkJobsBodySchema = z.object({
+  action: z.enum(['cancel', 'retry']),
+  ids: z.array(z.uuid()).min(1).max(100),
 });
 
 const cursorPayloadSchema = z.object({

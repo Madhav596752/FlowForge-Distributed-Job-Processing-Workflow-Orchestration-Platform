@@ -165,20 +165,31 @@ export async function listJobs(db, { tenantId, query }) {
     conditions.push(`(type ILIKE ${pattern} ESCAPE '\\' OR queue ILIKE ${pattern} ESCAPE '\\' OR idempotency_key ILIKE ${pattern} ESCAPE '\\' OR id::text ILIKE ${pattern} ESCAPE '\\')`);
   }
 
-  if (query.cursor) {
+  const sortBy = query.sort_by ?? 'created_at';
+  const sortDir = (query.sort_dir ?? 'desc').toUpperCase() === 'ASC' ? 'ASC' : 'DESC';
+  const useKeyset = sortBy === 'created_at' && sortDir === 'DESC' && query.offset === undefined;
+
+  if (query.cursor && useKeyset) {
     const cursor = decodeCursor(query.cursor);
     const tsParam = push(cursor.created_at);
     const idParam = push(cursor.id);
     conditions.push(`(created_at, id) < (${tsParam}::timestamptz, ${idParam}::uuid)`);
   }
 
+  const orderColumn =
+    sortBy === 'priority'
+      ? `CASE priority WHEN 'high' THEN 3 WHEN 'normal' THEN 2 ELSE 1 END`
+      : sortBy;
+
   const limitParam = push(query.limit + 1);
+  const offsetClause = !useKeyset && query.offset ? `OFFSET ${push(query.offset)}` : '';
   const sql = `
     SELECT *
     FROM jobs
     WHERE ${conditions.join(' AND ')}
-    ORDER BY created_at DESC, id DESC
+    ORDER BY ${orderColumn} ${sortDir}, id ${sortDir}
     LIMIT ${limitParam}
+    ${offsetClause}
   `;
 
   const { rows } = await db.query(sql, values);
@@ -191,7 +202,8 @@ export async function listJobs(db, { tenantId, query }) {
     page: {
       limit: query.limit,
       has_more: hasMore,
-      next_cursor: hasMore && last ? encodeCursor(last.created_at, last.id) : null,
+      next_cursor: useKeyset && hasMore && last ? encodeCursor(last.created_at, last.id) : null,
+      next_offset: !useKeyset && hasMore ? (query.offset ?? 0) + query.limit : null,
     },
   };
 }
@@ -278,5 +290,64 @@ export async function requeueDeadJob(db, { tenantId, jobId }) {
 
     await client.query(`INSERT INTO outbox_events (job_id, event_type) VALUES ($1, 'JOB_REPLAY')`, [jobId]);
     return updated[0];
+  });
+}
+
+/**
+ * Bulk cancel or retry (DLQ) jobs for a tenant.
+ * @param {DbPool} db
+ * @param {{ tenantId: string, action: 'cancel' | 'retry', ids: string[] }} params
+ * @returns {Promise<{ updated: number, skipped: number, ids: string[] }>}
+ */
+export async function bulkUpdateJobs(db, { tenantId, action, ids }) {
+  return withTransaction(db, async (client) => {
+    if (action === 'cancel') {
+      const { rows } = await client.query(
+        `UPDATE jobs
+         SET status = CASE WHEN status = 'RUNNING' THEN status ELSE 'CANCELLED' END,
+             cancel_requested = true,
+             finished_at = CASE WHEN status = 'RUNNING' THEN finished_at ELSE now() END,
+             locked_by = CASE WHEN status = 'RUNNING' THEN locked_by ELSE NULL END,
+             lease_expires_at = CASE WHEN status = 'RUNNING' THEN lease_expires_at ELSE NULL END
+         WHERE tenant_id = $1
+           AND id = ANY($2::uuid[])
+           AND status NOT IN ('COMPLETED', 'DEAD_LETTER', 'CANCELLED')
+         RETURNING id`,
+        [tenantId, ids],
+      );
+      return {
+        updated: rows.length,
+        skipped: ids.length - rows.length,
+        ids: rows.map((r) => r.id),
+      };
+    }
+
+    const { rows } = await client.query(
+      `UPDATE jobs
+       SET status = 'PENDING',
+           attempts = 0,
+           replay_count = replay_count + 1,
+           run_at = now(),
+           finished_at = NULL,
+           last_error = NULL,
+           cancel_requested = false,
+           locked_by = NULL,
+           lease_expires_at = NULL
+       WHERE tenant_id = $1
+         AND id = ANY($2::uuid[])
+         AND status = 'DEAD_LETTER'
+       RETURNING id`,
+      [tenantId, ids],
+    );
+
+    for (const row of rows) {
+      await client.query(`INSERT INTO outbox_events (job_id, event_type) VALUES ($1, 'JOB_REPLAY')`, [row.id]);
+    }
+
+    return {
+      updated: rows.length,
+      skipped: ids.length - rows.length,
+      ids: rows.map((r) => r.id),
+    };
   });
 }
