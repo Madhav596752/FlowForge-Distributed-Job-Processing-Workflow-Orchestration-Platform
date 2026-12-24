@@ -72,3 +72,12 @@
 - **Concept:** Building timezone-aware cron evaluation (`cron-parser` in UTC + IANA timezones), active-active multi-scheduler safety (`FOR UPDATE SKIP LOCKED` + `jobs_schedule_occurrence_key`), downtime misfire policies (`skip` vs `run_once`), delayed ZSET promotion, and `/schedules` CRUD + `pause`/`resume`/`run-now` endpoints.
 - **Bug Risk:** Mixing host `Date.now()` with Redis `TIME` in delayed promotion checks, and naive downtime catch-up loops firing 100s of missed cron jobs simultaneously on restart.
 - **Trade-off:** Using Postgres `FOR UPDATE SKIP LOCKED` across active-active schedulers instead of a Redis leader-election lock — avoids split-brain leader edge cases and keeps schedule state + job creation + outbox insertion in one atomic Postgres transaction.
+
+
+---
+
+## Phase 7 — Priority Queues, Per-Type Concurrency & Token-Bucket Rate Limiter
+
+- **Concept:** Starvation-free weighted priority polling (`5:3:2` rotation across `high`/`normal`/`low` Redis lists), self-healing per-job-type concurrency limits (TTL-scored Redis ZSET + Lua), and per-tenant Redis Token-Bucket API rate limiting (`429` + `Retry-After`).
+- **Bug Risk:** Plain `INCR`/`DECR` semaphores leaking forever on `SIGKILL`, strict priority (`high` always first) starving `low` jobs indefinitely, and fixed-window rate limiters allowing 2x boundary bursts.
+- **Trade-off:** When a job hits its per-type concurrency limit after `DEQUEUE_LUA`, we defer it briefly (`75ms`) to `ff:queue:delayed` rather than burning `attempts` in `job_attempts` — keeping attempt history clean at the cost of a small Redis round-trip.

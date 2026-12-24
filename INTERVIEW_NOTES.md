@@ -241,3 +241,32 @@ If you naively fire every missed tick in a loop, a 3-hour outage on a every-minu
 - **`run_once`:** Fires **exactly one** catch-up job immediately and advances `next_run_at` to the next future slot (`> now`) — ideal for daily billing summaries or reports where you still want the latest run after downtime without a stampede.
 
 **Follow-up soundbite:** *"Always bound downtime catch-up with an explicit misfire policy (`skip` vs `run_once`) so recovering from an outage doesn't cause a second outage."*
+
+
+---
+
+## Phase 7: Priority Queues, Per-Type Concurrency & Token-Bucket Rate Limiting
+
+### Q17: Why did you use a Redis ZSET scored by expiry timestamp for per-job-type concurrency limits instead of a simple Redis `INCR`/`DECR` counter?
+
+**Strong Answer:**  
+A plain `INCR`/`DECR` counter in Redis **leaks permanently** if a worker process crashes (`SIGKILL` / OOM) mid-job before running `DECR`. After a few crashes, `generate_report` concurrency appears full (`2/2`) even when 0 workers are running it!  
+Instead, FlowForge stores active slots in a **Redis ZSET** (`ff:concurrency:type:{jobType}`) where each member is `jobId` and its score is `nowMs + leaseTtlMs` (computed via Redis `TIME`):
+- Inside `ACQUIRE_TYPE_SLOT_LUA`, we first prune expired members (`ZREMRANGEBYSCORE key -inf nowMs`), then check `ZCARD key < limit`.
+- Healthy jobs renew their slot score on heartbeat (`RENEW_TYPE_SLOT_LUA`) and remove themselves on finish (`ZREM`).
+- If a worker dies with `SIGKILL`, its slot automatically expires and self-heals — zero manual intervention needed.
+
+**Follow-up soundbite:** *"Never use bare `INCR/DECR` for distributed concurrency semaphores; use a TTL-scored ZSET so crashed workers self-heal."*
+
+---
+
+### Q18: Why use a **Token Bucket** rate limiter in Redis Lua instead of a fixed-window `INCR` + `EXPIRE` counter?
+
+**Strong Answer:**  
+A fixed-window counter (`INCR key` + `EXPIRE 60`) has a well-known **boundary burst bug**: if the limit is 60 req/min, a client can send 60 requests at `00:59` and another 60 requests at `01:00` — hammering your API with **120 requests in 2 seconds**!  
+FlowForge's **Token Bucket** (`TOKEN_BUCKET_LUA` using Redis `TIME`):
+- Continuously refills tokens proportional to elapsed milliseconds (`min(capacity, tokens + elapsed * refillRatePerMs)`).
+- Smoothly caps sustained throughput while still allowing controlled bursts up to `capacity`.
+- Runs atomically in a single Redis Lua script (no race conditions between reading remaining tokens and updating the bucket), returning exact `X-RateLimit-Remaining` and `Retry-After` headers.
+
+**Follow-up soundbite:** *"Fixed windows allow 2x boundary bursts; a Redis Lua token bucket enforces both burst capacity and sustained rate atomically."*
