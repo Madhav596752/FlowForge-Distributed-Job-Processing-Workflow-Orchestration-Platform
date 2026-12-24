@@ -205,6 +205,58 @@ redis.call('ZADD', delayedKey, nowMs + delayMs, delayedMember)
 return 1
 `;
 
+/**
+ * Self-healing per-job-type concurrency limiter using a ZSET scored by expiry timestamp.
+ * Expired slots (e.g. from SIGKILLed workers) are pruned automatically on every acquire.
+ *
+ * KEYS: [typeConcurrencyKey]
+ * ARGV: [jobId, limit, leaseTtlMs]
+ * Returns: 1 if slot acquired, 0 if limit reached.
+ */
+const ACQUIRE_TYPE_SLOT_LUA = `
+local key = KEYS[1]
+local jobId = ARGV[1]
+local limit = tonumber(ARGV[2])
+local ttlMs = tonumber(ARGV[3])
+
+local t = redis.call('TIME')
+local nowMs = tonumber(t[1]) * 1000 + math.floor(tonumber(t[2]) / 1000)
+
+redis.call('ZREMRANGEBYSCORE', key, '-inf', nowMs)
+
+if redis.call('ZSCORE', key, jobId) then
+  redis.call('ZADD', key, nowMs + ttlMs, jobId)
+  return 1
+end
+
+if redis.call('ZCARD', key) >= limit then
+  return 0
+end
+
+redis.call('ZADD', key, nowMs + ttlMs, jobId)
+return 1
+`;
+
+/**
+ * Renew a per-job-type concurrency slot while the job is running.
+ * KEYS: [typeConcurrencyKey]
+ * ARGV: [jobId, leaseTtlMs]
+ */
+const RENEW_TYPE_SLOT_LUA = `
+local key = KEYS[1]
+local jobId = ARGV[1]
+local ttlMs = tonumber(ARGV[2])
+
+local t = redis.call('TIME')
+local nowMs = tonumber(t[1]) * 1000 + math.floor(tonumber(t[2]) / 1000)
+
+if redis.call('ZSCORE', key, jobId) then
+  redis.call('ZADD', key, nowMs + ttlMs, jobId)
+  return 1
+end
+return 0
+`;
+
 export class RedisQueue {
   /** @type {import('ioredis').Redis} */
   #redis;
@@ -365,6 +417,56 @@ export class RedisQueue {
       leaseValue,
     );
     return Number(res) === 1;
+  }
+
+  /**
+   * @param {string} jobType
+   * @returns {string}
+   */
+  typeConcurrencyKey(jobType) {
+    return `${this.#prefix}:concurrency:type:${jobType}`;
+  }
+
+  /**
+   * Acquire a cluster-wide concurrency slot for a job type.
+   * @param {{ jobType: string, jobId: string, limit: number, leaseTtlMs: number }} params
+   * @returns {Promise<boolean>}
+   */
+  async acquireTypeSlot({ jobType, jobId, limit, leaseTtlMs }) {
+    const res = await this.#redis.eval(
+      ACQUIRE_TYPE_SLOT_LUA,
+      1,
+      this.typeConcurrencyKey(jobType),
+      jobId,
+      String(limit),
+      String(leaseTtlMs),
+    );
+    return Number(res) === 1;
+  }
+
+  /**
+   * Renew a cluster-wide concurrency slot during job execution.
+   * @param {{ jobType: string, jobId: string, leaseTtlMs: number }} params
+   * @returns {Promise<boolean>}
+   */
+  async renewTypeSlot({ jobType, jobId, leaseTtlMs }) {
+    const res = await this.#redis.eval(
+      RENEW_TYPE_SLOT_LUA,
+      1,
+      this.typeConcurrencyKey(jobType),
+      jobId,
+      String(leaseTtlMs),
+    );
+    return Number(res) === 1;
+  }
+
+  /**
+   * Release a cluster-wide concurrency slot on job completion/failure.
+   * @param {{ jobType: string, jobId: string }} params
+   * @returns {Promise<void>}
+   */
+  async releaseTypeSlot({ jobType, jobId }) {
+    await this.#redis.zrem(this.typeConcurrencyKey(jobType), jobId);
   }
 
   /**
