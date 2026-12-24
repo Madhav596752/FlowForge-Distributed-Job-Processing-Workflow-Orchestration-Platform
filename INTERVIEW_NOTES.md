@@ -298,3 +298,28 @@ A noisy neighbor can hurt other tenants in two ways: flooding the **API** or flo
 3. **Tenant Isolation:** Every query (`jobs`, `dlq`, `schedules`, `api_keys`, `audit_logs`) scopes by `tenant_id = $tenantId` from the verified API key — returning `404` (never `403`) on cross-tenant IDs so Tenant A cannot even probe whether a UUID belongs to Tenant B.
 
 **Follow-up soundbite:** *"Defend multi-tenancy at every boundary: token-bucket rate limits on ingress, queued quotas in Postgres, and `tenant_id` scoping returning 404 on cross-tenant IDs."*
+
+
+---
+
+## Phase 9: Observability (Prometheus, Grafana & Correlation IDs)
+
+### Q21: Why measure job execution duration with a **Histogram** (`p50`, `p95`, `p99`) instead of an average (`avg`)?
+
+**Strong Answer:**  
+Averages hide tail latency! If 99 jobs take `20ms` and 1 job hangs for `20s`, the average is `220ms` ("looks fine!"), even though 1% of users/jobs are timing out.  
+A Prometheus **Histogram** (`flowforge_job_duration_seconds` with buckets `[0.01 .. 30]`) lets Grafana compute `histogram_quantile(0.95, ...)` and `p99` across all worker replicas:
+- **p50** tells you normal job speed.
+- **p95 / p99** spikes immediately reveal downstream DB locks, slow third-party APIs, or GC pauses before timeouts cascade.
+
+**Follow-up soundbite:** *"Averages lie about tail latency; histograms let you alert on p95/p99 degradation across distributed workers."*
+
+---
+
+### Q22: How do correlation IDs help debug a distributed async job failure across API, Outbox Relay, Worker, and Reaper?
+
+**Strong Answer:**  
+In an async queue, the HTTP request finishes in `5ms` (`202 Accepted`), while the worker might fail 10 seconds later on a different container, and the Reaper might recover it 30 seconds after that. Without a shared ID, logs from 4 processes are impossible to stitch together.  
+FlowForge captures `x-request-id` at the API (`pino-http`), stores it in `jobs.correlation_id`, and attaches `correlation_id` to every structured `pino` log in `API`, `OutboxRelay`, `Worker`, `Scheduler`, and `Reaper`. Filtering logs by one `correlation_id` shows the entire lifecycle from HTTP ingress to final completion or DLQ.
+
+**Follow-up soundbite:** *"Store the API's `x-request-id` on the job row so every downstream service (`Relay`, `Worker`, `Reaper`) logs the exact same `correlation_id`."*

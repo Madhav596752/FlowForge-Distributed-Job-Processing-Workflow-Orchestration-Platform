@@ -90,3 +90,12 @@
 - **Concept:** Full tenant isolation (`tenant_id` scoped queries returning `404` on cross-tenant access), `ff_<prefix>_<secret>` API key lifecycle (`/api-keys` create/list/revoke with `SHA-256` + `timingSafeEqual`), immutable `audit_logs` (`API_KEY_CREATED`, `API_KEY_REVOKED`), per-tenant queued-job quotas (`max_queued_jobs`) & rate-limit overrides, `helmet()` headers, and `256kb` body limits (`413`).
 - **Bug Risk:** Returning `403 Forbidden` instead of `404 Not Found` on cross-tenant resource IDs (leaks existence of another tenant's UUIDs), or letting idempotent retries fail `max_queued_jobs` quota checks.
 - **Trade-off:** Checking `count(*)` against `max_queued_jobs` in Postgres on `POST /jobs` adds one fast index-backed query per new job in exchange for hard protection against a single tenant exhausting queue storage.
+
+
+---
+
+## Phase 9 — Observability (Prometheus, Grafana & Correlation IDs)
+
+- **Concept:** Instrumenting `prom-client` counters, gauges, and histograms (`flowforge_jobs_*`, `flowforge_job_duration_seconds`, `flowforge_queue_depth`, `flowforge_active_workers`, `flowforge_lock_failures_total`), propagating `x-request-id` -> `jobs.correlation_id` across all services, and provisioning Prometheus + Grafana in `docker-compose.yml`.
+- **Bug Risk:** Using `prom-client`'s global default registry in parallel tests (causes `metric already registered` errors), and putting Grafana on host port `3000` (hits Windows Hyper-V excluded port range `EACCES`, fixed by mapping `3200:3000`).
+- **Trade-off:** Refreshing `queue_depth` and `active_workers` gauges on `/metrics` scrape (every 5s) instead of maintaining distributed in-memory gauges — guarantees exact accuracy with zero drift across replicas at the cost of one tiny `GROUP BY` query per scrape.
