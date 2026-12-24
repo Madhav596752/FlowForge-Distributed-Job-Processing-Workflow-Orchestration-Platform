@@ -62,27 +62,6 @@ function ResourceListPage({ title, subtitle, queryKey, endpoint, extractRows, co
   );
 }
 
-export function JobsPage() {
-  return (
-    <ResourceListPage
-      title="Jobs Explorer"
-      subtitle="All jobs scoped to the active tenant."
-      queryKey="jobs-list"
-      endpoint="/jobs?limit=25"
-      extractRows={(d) => d.jobs ?? []}
-      emptyTitle="No jobs found"
-      emptyDescription="Jobs submitted via POST /jobs will appear here."
-      columns={[
-        { key: 'id', header: 'ID', render: (r) => <span className="font-mono text-[11px]">{r.id.slice(0, 8)}…</span> },
-        { key: 'type', header: 'Type', render: (r) => <span className="font-mono font-medium">{r.type}</span> },
-        { key: 'queue', header: 'Queue', render: (r) => <span className="font-mono">{r.queue}</span> },
-        { key: 'status', header: 'Status', render: (r) => <StatusBadge status={r.status} /> },
-        { key: 'attempts', header: 'Attempts', className: 'font-mono', render: (r) => `${r.attempts}/${r.max_attempts}` },
-      ]}
-    />
-  );
-}
-
 export function SchedulesPage() {
   return (
     <ResourceListPage

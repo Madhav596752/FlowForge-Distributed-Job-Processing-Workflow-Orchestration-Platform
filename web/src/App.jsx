@@ -2,8 +2,9 @@ import { Navigate, Route, Routes } from 'react-router-dom';
 import { AppShell } from './components/AppShell.jsx';
 import { TenantProvider } from './context/TenantContext.jsx';
 import { ThemeProvider } from './context/ThemeContext.jsx';
+import { JobsPage } from './pages/JobsPage.jsx';
 import { OverviewPage } from './pages/OverviewPage.jsx';
-import { DlqPage, JobsPage, SchedulesPage, SettingsPage } from './pages/SectionPages.jsx';
+import { DlqPage, SchedulesPage, SettingsPage } from './pages/SectionPages.jsx';
 
 export function App() {
   return (
