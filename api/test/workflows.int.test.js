@@ -16,6 +16,7 @@ import { Worker } from '../../worker/src/worker.js';
 import { createApp } from '../src/app.js';
 
 const redisUrl = process.env.REDIS_URL ?? 'redis://localhost:6379';
+const redisPrefix = `ff-wf-${randomUUID().slice(0, 8)}`;
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 describe('Workflows (DAG) API + Worker execution', () => {
@@ -67,7 +68,7 @@ describe('Workflows (DAG) API + Worker execution', () => {
       logger,
       db,
       redis,
-      queue: new RedisQueue(redis),
+      queue: new RedisQueue(redis, { keyPrefix: redisPrefix }),
       checkReadiness: async () => ({ ready: true, checks: {} }),
     });
   });
@@ -75,7 +76,7 @@ describe('Workflows (DAG) API + Worker execution', () => {
   beforeEach(async () => {
     await db.query('DELETE FROM workflows WHERE tenant_id = $1', [tenantId]);
     await db.query('DELETE FROM jobs WHERE tenant_id = $1', [tenantId]);
-    const keys = await redis.keys('ff:*');
+    const keys = await redis.keys(`${redisPrefix}:*`);
     if (keys.length > 0) await redis.del(...keys);
   });
 
@@ -83,6 +84,8 @@ describe('Workflows (DAG) API + Worker execution', () => {
     try {
       if (redis) {
         if (redis.status === 'ready') {
+          const keys = await redis.keys(`${redisPrefix}:*`);
+          if (keys.length > 0) await redis.del(...keys);
           await redis.quit();
         } else {
           redis.disconnect();
@@ -140,7 +143,7 @@ describe('Workflows (DAG) API + Worker execution', () => {
     expect(createRes.body.jobs).toHaveLength(4);
     expect(createRes.body.edges).toHaveLength(4);
 
-    const queue = new RedisQueue(redis);
+    const queue = new RedisQueue(redis, { keyPrefix: redisPrefix });
     const relay = new OutboxRelay({ db, queue, logger, pollIntervalMs: 20 });
     const worker = new Worker({
       workerId: `wf-worker-${randomUUID().slice(0, 6)}`,
@@ -211,7 +214,7 @@ describe('Workflows (DAG) API + Worker execution', () => {
     expect(createRes.status).toBe(201);
     const workflowId = createRes.body.workflow.id;
 
-    const queue = new RedisQueue(redis);
+    const queue = new RedisQueue(redis, { keyPrefix: redisPrefix });
     const relay = new OutboxRelay({ db, queue, logger, pollIntervalMs: 20 });
     const worker = new Worker({
       workerId: `wf-fail-worker-${randomUUID().slice(0, 6)}`,

@@ -7,8 +7,10 @@ import {
   createLogger,
   createRedis,
   loadConfig,
+  Migrator,
   withTransaction,
 } from '@flowforge/shared';
+import { createTestDatabase, repoMigrationsDir } from '../../shared/test/helpers/test-db.js';
 
 const envSchema = baseEnvSchema.pick({
   NODE_ENV: true,
@@ -31,6 +33,8 @@ function spawnService(scriptPath, extraEnv) {
 }
 
 describe('chaos: worker SIGKILL crash recovery', () => {
+  /** @type {import('../../shared/test/helpers/test-db.js').TestDatabase} */
+  let testDb;
   /** @type {import('pg').Pool} */
   let db;
   /** @type {import('ioredis').Redis} */
@@ -39,8 +43,14 @@ describe('chaos: worker SIGKILL crash recovery', () => {
 
   beforeAll(async () => {
     const config = loadConfig(envSchema);
+    testDb = await createTestDatabase();
+    await new Migrator({
+      connectionString: testDb.url,
+      migrationsDir: repoMigrationsDir,
+      logger,
+    }).up();
     db = createDbPool({
-      connectionString: config.DATABASE_URL,
+      connectionString: testDb.url,
       max: config.PG_POOL_MAX,
       applicationName: 'flowforge-chaos-test',
       logger,
@@ -50,8 +60,19 @@ describe('chaos: worker SIGKILL crash recovery', () => {
   });
 
   afterAll(async () => {
-    await redis.quit();
-    await db.end();
+    try {
+      if (redis?.status === 'ready') {
+        const keys = await redis.keys('ff:*');
+        if (keys.length > 0) await redis.del(...keys);
+        await redis.quit();
+      } else {
+        redis?.disconnect();
+      }
+    } catch {
+      redis?.disconnect();
+    }
+    await db?.end();
+    await testDb?.drop();
   });
 
   it('recovers and completes 100% of jobs when a worker is SIGKILLed mid-run', async () => {
@@ -67,6 +88,7 @@ describe('chaos: worker SIGKILL crash recovery', () => {
     const tenantId = tRows[0].id;
 
     const workerEnv = {
+      DATABASE_URL: testDb.url,
       WORKER_CONCURRENCY: '4',
       WORKER_LEASE_TTL_MS: '1200',
       WORKER_HEARTBEAT_INTERVAL_MS: '350',
@@ -86,6 +108,7 @@ describe('chaos: worker SIGKILL crash recovery', () => {
         spawnService('worker/src/main.js', workerEnv),
       ];
       const reaper = spawnService('reaper/src/main.js', {
+        DATABASE_URL: testDb.url,
         REAPER_INTERVAL_MS: '250',
         METRICS_PORT: '0',
       });
