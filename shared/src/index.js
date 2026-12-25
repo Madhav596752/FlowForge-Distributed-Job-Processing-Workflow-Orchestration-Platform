@@ -13,4 +13,5 @@ export * from './queue/redis-queue.js';
 export * from './queue/outbox-relay.js';
 export * from './queue/backoff.js';
 export * from './queue/cron.js';
+export * from './queue/dag.js';
 export * from './queue/rate-limiter.js';

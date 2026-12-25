@@ -61,6 +61,8 @@ export function useJobEvents({ apiKey, profileId }) {
               const snapshot = JSON.parse(dataLine);
               queryClient.setQueryData(['overview-stats', profileId], snapshot);
               void queryClient.invalidateQueries({ queryKey: ['jobs-list'] });
+              void queryClient.invalidateQueries({ queryKey: ['workflows-list'] });
+              void queryClient.invalidateQueries({ queryKey: ['workflow-detail'] });
             }
           }
         }

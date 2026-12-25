@@ -1,4 +1,4 @@
-import { TERMINAL_JOB_STATUSES, withTransaction } from '@flowforge/shared';
+import { advanceWorkflowOnParentOutcome, TERMINAL_JOB_STATUSES, withTransaction } from '@flowforge/shared';
 import { AppError, ConflictError, NotFoundError } from '../errors.js';
 import { decodeCursor, encodeCursor } from './schemas.js';
 
@@ -240,6 +240,7 @@ export async function cancelJob(db, { tenantId, jobId }) {
     const { rows: updated } = await client.query(
       `UPDATE jobs
        SET status = 'CANCELLED',
+           waiting_for_parents = false,
            cancel_requested = true,
            finished_at = now(),
            locked_by = NULL,
@@ -248,6 +249,7 @@ export async function cancelJob(db, { tenantId, jobId }) {
        RETURNING *`,
       [jobId],
     );
+    await advanceWorkflowOnParentOutcome(client, { jobId, outcome: 'CANCELLED' });
     return { job: updated[0], outcome: 'cancelled' };
   });
 }

@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { calculateBackoffDelay, withTransaction } from '@flowforge/shared';
+import { advanceWorkflowOnParentOutcome, calculateBackoffDelay, withTransaction } from '@flowforge/shared';
 import { JobExecutionError } from './handlers/registry.js';
 
 /** @typedef {import('@flowforge/shared').DbPool} DbPool */
@@ -530,6 +530,7 @@ export class Worker {
          WHERE job_id = $2 AND lease_version = $3`,
         [durationMs, job.id, job.lease_version],
       );
+      await advanceWorkflowOnParentOutcome(client, { jobId: String(job.id), outcome: 'COMPLETED' });
       return true;
     });
   }
@@ -597,6 +598,9 @@ export class Worker {
          WHERE job_id = $6 AND lease_version = $7`,
         [attemptStatus, errorCode, errorMessage, errorStack, durationMs, job.id, job.lease_version],
       );
+      if (nextStatus === 'DEAD_LETTER' || nextStatus === 'CANCELLED') {
+        await advanceWorkflowOnParentOutcome(client, { jobId: String(job.id), outcome: nextStatus });
+      }
       return true;
     });
 

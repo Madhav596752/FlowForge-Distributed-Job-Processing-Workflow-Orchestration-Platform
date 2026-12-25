@@ -4,6 +4,7 @@ import { useNavigate } from 'react-router-dom';
 const GO_ROUTES = {
   o: '/',
   j: '/jobs',
+  f: '/workflows',
   s: '/schedules',
   d: '/dlq',
   w: '/workers',

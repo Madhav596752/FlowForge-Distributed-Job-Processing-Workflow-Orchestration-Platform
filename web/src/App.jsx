@@ -10,6 +10,7 @@ import { OverviewPage } from './pages/OverviewPage.jsx';
 import { SchedulesPage } from './pages/SchedulesPage.jsx';
 import { SettingsPage } from './pages/SectionPages.jsx';
 import { WorkersPage } from './pages/WorkersPage.jsx';
+import { WorkflowsPage } from './pages/WorkflowsPage.jsx';
 
 export function App() {
   return (
@@ -21,6 +22,7 @@ export function App() {
             <Route path="/" element={<OverviewPage />} />
             <Route path="/jobs" element={<JobsPage />} />
             <Route path="/jobs/:id" element={<JobDetailPage />} />
+            <Route path="/workflows" element={<WorkflowsPage />} />
             <Route path="/schedules" element={<SchedulesPage />} />
             <Route path="/dlq" element={<DlqPage />} />
             <Route path="/workers" element={<WorkersPage />} />

@@ -9,6 +9,7 @@ import { createJobsRouter } from './jobs/router.js';
 import { createEventsRouter, createStatsRouter, createWorkersRouter } from './jobs/stats-router.js';
 import { createApiKeysRouter, createAuditLogsRouter } from './keys/router.js';
 import { createSchedulesRouter } from './schedules/router.js';
+import { createWorkflowsRouter } from './workflows/router.js';
 
 /** @typedef {import('@flowforge/shared').Logger} Logger */
 /** @typedef {import('@flowforge/shared').ReadinessReport} ReadinessReport */
@@ -95,6 +96,7 @@ export function createApp(deps) {
     app.use('/jobs', createJobsRouter({ db: deps.db, queue: deps.queue, rateLimiter: deps.rateLimiter, metrics }));
     app.use('/dlq', createDlqRouter({ db: deps.db, queue: deps.queue, rateLimiter: deps.rateLimiter }));
     app.use('/schedules', createSchedulesRouter({ db: deps.db, rateLimiter: deps.rateLimiter }));
+    app.use('/workflows', createWorkflowsRouter({ db: deps.db, rateLimiter: deps.rateLimiter }));
     app.use('/api-keys', createApiKeysRouter({ db: deps.db, rateLimiter: deps.rateLimiter }));
     app.use('/audit-logs', createAuditLogsRouter({ db: deps.db, rateLimiter: deps.rateLimiter }));
     app.use('/stats', createStatsRouter({ db: deps.db, redis: deps.redis, queue: deps.queue, rateLimiter: deps.rateLimiter }));

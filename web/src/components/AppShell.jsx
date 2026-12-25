@@ -6,6 +6,7 @@ import {
   Check,
   ChevronDown,
   Cpu,
+  GitFork,
   KeyRound,
   Keyboard,
   Layers,
@@ -30,6 +31,7 @@ import { Input } from './ui/input.jsx';
 const NAV_ITEMS = [
   { to: '/', label: 'Overview', icon: Activity },
   { to: '/jobs', label: 'Jobs', icon: Layers },
+  { to: '/workflows', label: 'Workflows', icon: GitFork },
   { to: '/schedules', label: 'Schedules', icon: CalendarClock },
   { to: '/dlq', label: 'Dead Letter', icon: AlertOctagon },
   { to: '/workers', label: 'Workers', icon: Cpu },

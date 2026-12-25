@@ -6,6 +6,7 @@ const SHORTCUT_GROUPS = [
     items: [
       { keys: ['G', 'O'], label: 'Go to Overview' },
       { keys: ['G', 'J'], label: 'Go to Jobs' },
+      { keys: ['G', 'F'], label: 'Go to Workflows (DAG)' },
       { keys: ['G', 'S'], label: 'Go to Schedules' },
       { keys: ['G', 'D'], label: 'Go to Dead Letter Queue' },
       { keys: ['G', 'W'], label: 'Go to Workers' },
