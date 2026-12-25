@@ -5,13 +5,14 @@ export class JobExecutionError extends Error {
   /**
    * @param {string} code
    * @param {string} message
-   * @param {{ retryable?: boolean, cause?: unknown }} [options]
+   * @param {{ retryable?: boolean, cause?: unknown, response?: Record<string, unknown> | null }} [options]
    */
   constructor(code, message, options = {}) {
     super(message, options.cause !== undefined ? { cause: options.cause } : undefined);
     this.name = 'JobExecutionError';
     this.code = code;
     this.retryable = options.retryable ?? true;
+    this.response = options.response ?? null;
   }
 }
 

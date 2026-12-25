@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { createHttpWebhookHandler } from './http-webhook.js';
 import { HandlerRegistry, JobExecutionError } from './registry.js';
 
 /**
@@ -135,6 +136,8 @@ export function createDefaultRegistry(options = {}) {
       }),
     }),
   );
+
+  registry.register('http_webhook', createHttpWebhookHandler());
 
   return registry;
 }

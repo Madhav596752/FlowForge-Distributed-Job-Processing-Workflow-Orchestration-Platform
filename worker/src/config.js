@@ -36,6 +36,22 @@ export const workerConfigSchema = baseEnvSchema
     WORKER_RETRY_JITTER: booleanFromEnv.default(true),
     /** Optional HTTP port for Prometheus /metrics (0 disables). */
     METRICS_PORT: z.coerce.number().int().min(0).max(65_535).default(9101),
+    /** Shared HMAC-SHA256 secret used by the `http_webhook` handler. */
+    WEBHOOK_SECRET: z.string().default(''),
+    /** Comma-separated allowlist of permitted webhook hostnames. */
+    ALLOWED_WEBHOOK_HOSTS: z
+      .string()
+      .default('')
+      .transform((s) =>
+        s
+          .split(',')
+          .map((h) => h.trim().toLowerCase())
+          .filter(Boolean),
+      ),
+    /** Allow localhost / private IP targets for webhooks in non-production environments. */
+    DEV_ALLOW_PRIVATE_URLS: booleanFromEnv.default(false),
+    /** Timeout (ms) for outgoing `http_webhook` requests. */
+    WEBHOOK_TIMEOUT_MS: positiveInt.max(120_000).default(30_000),
     /** Optional per-job-type cluster-wide concurrency limits, e.g. "generate_report=2,resize_image=4". */
     WORKER_TYPE_CONCURRENCY: z
       .string()

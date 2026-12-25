@@ -435,6 +435,7 @@ export class Worker {
       const errorMessage = err instanceof Error ? err.message : String(err);
       const errorStack = err instanceof Error ? (err.stack ?? null) : null;
       const retryable = err instanceof JobExecutionError ? err.retryable : true;
+      const response = err instanceof JobExecutionError ? err.response : null;
 
       await this.#recordFailure({
         job,
@@ -444,6 +445,7 @@ export class Worker {
         errorCode,
         errorMessage,
         errorStack,
+        response,
         retryable,
         cancelled,
         log,
@@ -522,13 +524,19 @@ export class Worker {
       );
       if (updated.rowCount === 0) return false;
 
+      const attemptResponse =
+        result && typeof result === 'object' && 'response' in result && result.response && typeof result.response === 'object'
+          ? result.response
+          : null;
+
       await client.query(
         `UPDATE job_attempts
          SET status = 'SUCCEEDED',
              finished_at = now(),
-             duration_ms = $1
+             duration_ms = $1,
+             response = $4::jsonb
          WHERE job_id = $2 AND lease_version = $3`,
-        [durationMs, job.id, job.lease_version],
+        [durationMs, job.id, job.lease_version, attemptResponse ? JSON.stringify(attemptResponse) : null],
       );
       await advanceWorkflowOnParentOutcome(client, { jobId: String(job.id), outcome: 'COMPLETED' });
       return true;
@@ -544,6 +552,7 @@ export class Worker {
    *   errorCode: string,
    *   errorMessage: string,
    *   errorStack: string | null,
+   *   response?: Record<string, unknown> | null,
    *   retryable: boolean,
    *   cancelled: boolean,
    *   log: Logger,
@@ -557,6 +566,7 @@ export class Worker {
     errorCode,
     errorMessage,
     errorStack,
+    response = null,
     retryable,
     cancelled,
     log,
@@ -594,9 +604,19 @@ export class Worker {
              error_message = $3,
              error_stack = $4,
              finished_at = now(),
-             duration_ms = $5
+             duration_ms = $5,
+             response = $8::jsonb
          WHERE job_id = $6 AND lease_version = $7`,
-        [attemptStatus, errorCode, errorMessage, errorStack, durationMs, job.id, job.lease_version],
+        [
+          attemptStatus,
+          errorCode,
+          errorMessage,
+          errorStack,
+          durationMs,
+          job.id,
+          job.lease_version,
+          response ? JSON.stringify(response) : null,
+        ],
       );
       if (nextStatus === 'DEAD_LETTER' || nextStatus === 'CANCELLED') {
         await advanceWorkflowOnParentOutcome(client, { jobId: String(job.id), outcome: nextStatus });
