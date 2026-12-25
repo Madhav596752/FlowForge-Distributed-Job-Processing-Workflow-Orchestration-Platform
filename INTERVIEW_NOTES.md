@@ -323,3 +323,159 @@ In an async queue, the HTTP request finishes in `5ms` (`202 Accepted`), while th
 FlowForge captures `x-request-id` at the API (`pino-http`), stores it in `jobs.correlation_id`, and attaches `correlation_id` to every structured `pino` log in `API`, `OutboxRelay`, `Worker`, `Scheduler`, and `Reaper`. Filtering logs by one `correlation_id` shows the entire lifecycle from HTTP ingress to final completion or DLQ.
 
 **Follow-up soundbite:** *"Store the API's `x-request-id` on the job row so every downstream service (`Relay`, `Worker`, `Reaper`) logs the exact same `correlation_id`."*
+
+
+---
+
+## Phase 10: Real-Time Dashboard & Server-Sent Events (SSE)
+
+### Q23: Why did you choose Server-Sent Events (`SSE` via `/events`) over polling or WebSockets for the dashboard?
+
+**Strong Answer:**  
+The dashboard only needs **one-way** live updates (server → browser: KPIs, job status transitions, worker heartbeats, DAG progress).
+- **Heavy polling** hammers the API and database with repeated requests even when nothing changed.
+- **WebSockets** add bidirectional protocol complexity, sticky sessions, and extra connection management that we do not need.
+- **SSE** runs over plain HTTP (`text/event-stream`), supports automatic reconnection, and streams straight through Caddy with `flush_interval -1`. Because native `EventSource` cannot send custom headers, FlowForge uses `fetch` + `ReadableStream` so `X-API-Key` stays in the header (never leaked in URL query logs).
+
+**Follow-up soundbite:** *"Use SSE for server-to-browser live feeds, and `fetch` streaming when you need `X-API-Key` auth headers instead of query params."*
+
+---
+
+### Q24: Why does a production React dashboard behind Caddy strip `/api/*` and disable response buffering?
+
+**Strong Answer:**  
+In development, Vite proxies `/api/*` to `http://localhost:3100/*` so the browser stays same-origin (no CORS headaches). In production, Caddy mirrors that exact contract (`handle_path /api/* { reverse_proxy api:3100 { flush_interval -1 } }`). Setting `flush_interval -1` is critical for SSE (`/api/events`) because default reverse-proxy buffering holds small `data:` chunks in memory and makes the live UI appear frozen.
+
+**Follow-up soundbite:** *"Mirror your dev proxy in Caddy and set `flush_interval -1` so SSE events flush immediately instead of stalling in proxy buffers."*
+
+---
+
+## Phase 11: Test Pyramid, Chaos Testing & Isolation
+
+### Q25: How is your test pyramid structured, and what real bug did parallel test execution catch?
+
+**Strong Answer:**  
+FlowForge runs a 3-layer Vitest pyramid with **V8 coverage** (`86.45%` lines/statements across backend services, `98.75%` in `shared/src/queue`):
+1. **Unit (`npm run test:unit`)**: Fast, zero-infra tests for backoff math, cron parsing/descriptions, Zod config validation, DAG cycle detection, `RedisQueue` lock helpers (mock Redis), and `http_webhook` HMAC/SSRF rules.
+2. **Integration (`npm run test:integration`)**: Real PostgreSQL + Redis suites covering schema constraints, advisory-lock migrations, idempotency, retries/DLQ, priority starvation, multi-tenancy isolation, double-scheduler safety, reaper recovery, and DAG execution.
+3. **Chaos (`npm run test:chaos`)**: Spawns real `worker` and `reaper` OS child processes, submits jobs, sends `SIGKILL` mid-run, and asserts `100%` completion with `0` dead-lettered jobs.
+
+**Real bug caught:** Both `workflows.int.test.js` and `worker-kill.chaos.test.js` initially shared the default `ff:*` Redis keyspace (and the chaos test pointed at the dev Postgres DB containing `50,491` old unpublished outbox rows), causing parallel test runs to wipe each other's queue/lease keys. Fix: isolate every test file with its own `createTestDatabase()` Postgres DB and unique `redisPrefix` (`ff-wf-<uuid>`).
+
+**Follow-up soundbite:** *"Every integration and chaos test must own its own isolated Postgres database and Redis key prefix, or parallel CI runs will flake."*
+
+---
+
+## Phase 12: k6 Load Testing & Outbox Relay Optimization
+
+### Q26: How did you find and fix a real performance bottleneck with k6 benchmarks?
+
+**Strong Answer:**  
+We wrote 3 k6 scenarios (`steady.js` at `100 req/s`, `spike-5000.js` bursting 5,000 jobs across 40 VUs, and `mixed.js` combining immediate jobs, delayed jobs, and cron schedules) and ran them against 1, 3, and 6 real workers.
+- **Evidence:** On 1-worker `spike-5000`, HTTP ingestion hit `425.2 req/s` (`p50 91ms`, `p95 127ms`), **but `avgOutboxLagMs` spiked to `962ms`**.
+- **Root cause:** `OutboxRelay.tick()` fetched `batchSize = 50` rows and looped sequentially inside one open Postgres transaction — doing 1 sequential Redis `enqueue()` + 2 sequential SQL `UPDATE`s per row (`~150` sequential RTTs per batch).
+- **Fix:** Increased `batchSize` to `200`, pipelined Redis `enqueue()` calls via `Promise.all()`, and replaced `2 * N` per-row SQL updates with **2 set-based `ANY($1)` array updates**.
+- **Measured result:** 1-worker `spike-5000` average outbox lag dropped **8.3×** (`962ms → 116ms`); 3-worker `spike-5000` E2E throughput jumped from `124.2 → 320.4 jobs/s` (`40.3s → 15.6s` drain).
+
+**Follow-up soundbite:** *"Never loop sequential SQL/Redis calls inside an open transaction; pipeline Redis commands and batch Postgres updates with `ANY($1)`."*
+
+---
+
+### Q27: What remaining bottleneck did your k6 benchmarks honestly uncover?
+
+**Strong Answer:**  
+Even after batching, occasional runs still showed `~5.8s` `maxOutboxLagMs` outliers and `~25–33s` drain tails on Windows Docker Desktop. The evidence points to WSL2 Postgres fsync/checkpoint pauses plus multi-process outbox polling contention (every worker runs its own `OutboxRelay`). The next architectural step would be running a dedicated single-leader (or fewer-replica) outbox relay process and pooling Postgres via PgBouncer.
+
+**Follow-up soundbite:** *"Always report tail outliers honestly and separate code bottlenecks from infrastructure/polling contention."*
+
+---
+
+## Phase 13: Production Docker, CI/CD & Backups
+
+### Q28: How did you harden FlowForge's Docker containers and production Compose stack?
+
+**Strong Answer:**  
+- **Multi-stage, non-root images:** Backend uses 2-stage `node:20-alpine` (`npm ci --omit=dev --ignore-scripts`, `USER node`); frontend builds via Vite and serves static files via `nginxinc/nginx-unprivileged:1.27-alpine` (`USER nginx`, port `8080`).
+- **Least privilege at runtime:** App containers run with `read_only: true`, `tmpfs: [/tmp]`, and `no-new-privileges:true`.
+- **Internal-only backing stores:** Postgres (`5432`) and Redis (`6379`) are NOT published to host ports; Redis runs `--appendonly yes --maxmemory-policy noeviction --requirepass`. Only Caddy exposes `80/443`.
+- **One-shot migrations:** `migrate` runs `migrate-cli.js up` before `api`, `worker`, `scheduler`, and `reaper` start (`condition: service_completed_successfully`).
+- **Zero-downtime drain:** Workers set `stop_grace_period: 30s` and drain in-flight jobs cleanly on `SIGTERM`.
+
+**Follow-up soundbite:** *"Non-root multi-stage images, read-only root filesystems, internal-only DB/Redis networks, and `noeviction` Redis protect production from both security and data-loss bugs."*
+
+---
+
+### Q29: How do you back up and verify PostgreSQL in production?
+
+**Strong Answer:**  
+Postgres is the source of truth, so we follow the **3-2-1 rule**:
+1. Automated daily `pg_dump -Fc -Z 6` (custom compressed format) via cron with 14-day local retention.
+2. Off-site sync (`rclone`) to object storage (Cloudflare R2 / Backblaze B2 / S3) so a VM disk loss never loses backups.
+3. Quarterly **restore drills** using `pg_restore --clean --if-exists` — an untested backup isn't a backup.
+4. At higher scale, enable continuous WAL archiving (`pgBackRest` / `WAL-G`) for Point-in-Time Recovery (PITR).
+
+**Follow-up soundbite:** *"Daily `pg_dump` alone isn't enough — you need off-site replication, tested restores, and WAL archiving once RPO matters."*
+
+---
+
+## Phase 14: Workflows as DAGs (Dependencies & Failure Cascade)
+
+### Q30: How do you prevent cycles when creating a DAG workflow?
+
+**Strong Answer:**  
+Before inserting anything into Postgres, `validateWorkflowDag(steps)` runs a **3-color DFS** (`0 = unvisited`, `1 = visiting on current stack`, `2 = visited`). If we traverse an edge to a node with state `1`, we have found a cycle (self-loop `A → A`, 2-node `A ↔ B`, or multi-hop `A → B → C → A`) and immediately reject the request with `400 VALIDATION_ERROR` and the exact cycle path. It also validates unique step keys and rejects unknown `depends_on` references.
+
+**Follow-up soundbite:** *"Detect cycles with 3-color DFS before writing a single row — a node seen while still on the recursion stack guarantees a cycle."*
+
+---
+
+### Q31: How do you avoid a race condition when two parent jobs of a fan-in node finish at the exact same millisecond?
+
+**Strong Answer:**  
+Consider a diamond DAG: `extract → [t1, t2] → load`. Dependent jobs start as `PENDING` with `waiting_for_parents = true` and **no outbox event yet**, so workers cannot pick them up early.
+Inside the **same Postgres transaction** that marks a parent `COMPLETED`, `advanceWorkflowOnParentOutcome()`:
+1. Locks all candidate child rows with `ORDER BY id ASC FOR UPDATE` (deterministic lock ordering prevents deadlocks!).
+2. Re-checks `waiting_for_parents = true AND NOT EXISTS (parent.status <> 'COMPLETED')`.
+3. Only the worker whose commit sees **all** parents `COMPLETED` flips `waiting_for_parents = false` and inserts the single `outbox_events` row (`JOB_ENQUEUE`).
+
+If a parent dies (`DEAD_LETTER`) or is cancelled, a `WITH RECURSIVE` CTE finds all downstream descendants and cancels every non-terminal one atomically, marking the workflow `FAILED` / `CANCELLED`.
+
+**Follow-up soundbite:** *"Serialize fan-in joins with ordered `SELECT ... FOR UPDATE` on the child row, and cancel downstream subgraphs atomically with `WITH RECURSIVE`."*
+
+---
+
+## Phase 15: Generic `http_webhook` Handler, HMAC Signing & SSRF
+
+### Q32: How can any external app integrate with FlowForge securely using `http_webhook`?
+
+**Strong Answer:**  
+Instead of building app-specific SDKs or registries, FlowForge registers one generic `http_webhook` handler (`{ url, body, headers? }`). Every outgoing `POST` includes:
+1. **`Idempotency-Key: <jobId>`** so receivers can safely deduplicate at-least-once retries.
+2. **`X-FlowForge-Timestamp`** + **`X-FlowForge-Signature: sha256=<HMAC-SHA256(timestamp + "." + rawBody)>`** using a shared `WEBHOOK_SECRET`, verified with `crypto.timingSafeEqual()` to prevent timing attacks and tampering.
+3. **Smart retry policy:** Succeeds on `2xx`; retries on `5xx`, `429`, timeouts, and network errors; fails immediately **without retry** on other `4xx` (`WEBHOOK_CLIENT_ERROR`).
+4. **Observability:** Stores a trimmed response (`status` + first `1 KB` UTF-8 bytes) in `job_attempts.response` (jsonb) on both succeeded and failed attempts.
+
+**Follow-up soundbite:** *"Combine HMAC-SHA256 signatures, `timingSafeEqual`, `Idempotency-Key`, and 4xx-no-retry to make webhooks secure and debuggable."*
+
+---
+
+### Q33: What is SSRF, and how does FlowForge block it in `http_webhook`?
+
+**Strong Answer:**  
+**SSRF (Server-Side Request Forgery)** occurs when a caller tricks your worker into making HTTP requests to internal services attackers can't reach directly — such as cloud metadata (`169.254.169.254`), internal Redis (`127.0.0.1:6379`), or Postgres (`postgres:5432`).
+FlowForge applies defense in depth:
+1. **Protocol restriction:** Only `http:` and `https:` allowed; `redirect: 'manual'` stops redirect-to-internal bypasses.
+2. **Strict host allowlist (`ALLOWED_WEBHOOK_HOSTS`):** Rejects any unapproved domain before opening a socket.
+3. **Private-IP blocking + DNS lookup:** In production, blocks loopback/RFC1918/link-local/ULA IPv4 & IPv6 ranges (including IPv4-mapped `::ffff:127.0.0.1`) **and** checks DNS-resolved IPs so an allowed domain pointing to an internal IP is still blocked.
+4. **Explicit local dev escape hatch:** `DEV_ALLOW_PRIVATE_URLS=true` works only when `NODE_ENV !== 'production'`.
+
+**Follow-up soundbite:** *"Check host allowlists, disable redirects, and validate DNS-resolved IPs against private/metadata ranges to prevent SSRF."*
+
+---
+
+## Quick Interview Cheat Sheet (Real Measured Numbers)
+
+- **Stack:** Node.js ES Modules (JSDoc + Zod, zero BullMQ/Agenda), Express, PostgreSQL 16 (source of truth), Redis 7 (queues, Lua locks, heartbeats, token-bucket rate limits), React + Vite + Tailwind + TanStack Query, Prometheus + Grafana, Caddy HTTPS, GitHub Actions.
+- **Test Pyramid:** **25/25** test files, **117/117** tests passing (`unit` + `integration` + `chaos` SIGKILL); **86.45%** overall V8 coverage (`98.75%` in `shared/src/queue`).
+- **k6 Optimization Proof (`spike-5000`, 1 worker):** Outbox lag **`962ms → 116ms`** (**8.3× faster**); 3-worker spike E2E throughput **`124.2 → 320.4 jobs/s`**.
+- **Production Acceptance (`docker-compose.prod.yml`):** **8/8** scenarios passed — 10 concurrent jobs split across 2 workers (`6`/`4`), idempotency (`row_count = 1`), retries + DLQ (`max_attempts = 2`), real `SIGKILL` recovery (`~34s` lease expiry + reaper + surviving worker completion), clean `SIGTERM` drain on attempt 1, and authenticated SSE streaming (`401` unauth → `200` + `event: snapshot`).
