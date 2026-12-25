@@ -28,6 +28,10 @@ yarn-debug.log*
 yarn-error.log*
 pnpm-debug.log*
 
+# Private study notes (kept locally, not pushed to GitHub)
+INTERVIEW_NOTES.md
+LEARNING_LOG.md
+
 # OS & Editors
 .DS_Store
 Thumbs.db
