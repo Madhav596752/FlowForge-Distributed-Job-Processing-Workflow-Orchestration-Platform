@@ -35,14 +35,17 @@ describe('Workflows (DAG) API + Worker execution', () => {
 
   beforeAll(async () => {
     testDb = await createTestDatabase();
+    await new Migrator({
+      connectionString: testDb.url,
+      migrationsDir: repoMigrationsDir,
+      logger,
+    }).up();
     db = createDbPool({
-      connectionString: testDb.connectionString,
+      connectionString: testDb.url,
       max: 10,
       applicationName: 'flowforge-workflows-test',
       logger,
     });
-    const migrator = new Migrator({ db, logger, migrationsDir: repoMigrationsDir });
-    await migrator.up();
 
     redis = createRedis({ url: redisUrl, connectionName: 'flowforge-workflows-test', logger });
     await redis.connect();
@@ -77,9 +80,27 @@ describe('Workflows (DAG) API + Worker execution', () => {
   });
 
   afterAll(async () => {
-    await redis?.quit();
-    await db?.end();
-    await testDb?.drop();
+    try {
+      if (redis) {
+        if (redis.status === 'ready') {
+          await redis.quit();
+        } else {
+          redis.disconnect();
+        }
+      }
+    } catch {
+      redis?.disconnect();
+    }
+    try {
+      await db?.end();
+    } catch {
+      // ignore pool teardown errors during partial init failure
+    }
+    try {
+      await testDb?.drop();
+    } catch {
+      // ignore drop errors if database was not created
+    }
   });
 
   it('rejects cyclic workflows with 400 VALIDATION_ERROR', async () => {
