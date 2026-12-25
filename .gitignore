@@ -1,11 +1,36 @@
+# Dependencies
 node_modules/
+
+# Build & test artifacts
 dist/
+web/dist/
 coverage/
 *.tsbuildinfo
+
+# Environment & secrets
 .env
 .env.*
 !.env.example
+*.pem
+*.key
+*.crt
+caddy-local-root.crt
+
+# Database backups & temp outputs
+*.dump
+*.sql.gz
+k6/.tmp-*.json
+
+# Logs
 *.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+
+# OS & Editors
 .DS_Store
+Thumbs.db
 .vscode/*
 !.vscode/extensions.json
+.idea/
